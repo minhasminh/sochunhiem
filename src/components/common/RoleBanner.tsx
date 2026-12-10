@@ -9,7 +9,7 @@ export const RoleBanner: React.FC = () => {
 
   if (currentUser.role === 'ADMIN') {
     return (
-      <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white px-4 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-purple-500/30">
+      <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 text-white px-4 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-purple-500/30 print:hidden">
         <div className="flex items-center gap-2">
           <span className="px-2 py-0.5 rounded-full bg-purple-500/30 text-purple-200 border border-purple-400/40 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
             <Shield className="w-3 h-3 text-purple-300" />
@@ -33,7 +33,7 @@ export const RoleBanner: React.FC = () => {
 
   if (currentUser.role === 'BGH') {
     return (
-      <div className="bg-gradient-to-r from-amber-900 via-orange-900 to-slate-900 text-white px-4 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-500/30">
+      <div className="bg-gradient-to-r from-amber-900 via-orange-900 to-slate-900 text-white px-4 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-500/30 print:hidden">
         <div className="flex items-center gap-2">
           <span className="px-2 py-0.5 rounded-full bg-amber-500/30 text-amber-200 border border-amber-400/40 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
             <Eye className="w-3 h-3 text-amber-300" />
@@ -66,7 +66,7 @@ export const RoleBanner: React.FC = () => {
   );
 
   return (
-    <div className={`px-4 py-1.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b ${
+    <div className={`px-4 py-1.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b print:hidden ${
       isMyClass
         ? 'bg-sky-50 text-sky-950 border-sky-200'
         : 'bg-slate-100 text-slate-800 border-slate-200'

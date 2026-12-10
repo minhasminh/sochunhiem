@@ -188,7 +188,7 @@ export const Stage1Sidebar: React.FC = () => {
 
   return (
     <aside
-      className={`bg-slate-900 text-slate-300 flex flex-col shrink-0 transition-all duration-300 z-20 ${
+      className={`bg-slate-900 text-slate-300 flex flex-col shrink-0 transition-all duration-300 z-20 print:hidden ${
         sidebarOpen ? 'w-64' : 'w-16'
       } border-r border-slate-800 fixed lg:static inset-y-0 left-0 ${
         sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'

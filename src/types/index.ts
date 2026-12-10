@@ -1,5 +1,7 @@
 export type UserRole = 'ADMIN' | 'BGH' | 'GVCN' | 'GIÁO VIÊN' | 'GVBM';
 
+export type EducationLevel = 'TIỂU HỌC' | 'THCS' | 'ALL';
+
 export type DutyRole =
   | 'Quản trị viên'
   | 'Hiệu trưởng'

@@ -282,15 +282,17 @@ export const HomeroomReportsMasterView: React.FC<HomeroomReportsMasterViewProps>
   return (
     <div className="space-y-6">
       {/* Printable Header (Visible only when printing) */}
-      <div className="hidden print:block text-center border-b-2 border-slate-900 pb-4 mb-6">
-        <div className="text-xs font-semibold uppercase">{school.name}</div>
-        <div className="text-sm font-black uppercase mt-1">
-          BÁO CÁO TỔNG HỢP THEO DÕI HỌC TẬP VÀ ĐIỂM DANH
+      {['academic-class', 'academic-student', 'attendance', 'conduct-summary'].includes(activeTab) && (
+        <div className="hidden print:block text-center border-b-2 border-slate-900 pb-4 mb-6">
+          <div className="text-xs font-semibold uppercase">{school.name}</div>
+          <div className="text-sm font-black uppercase mt-1">
+            BÁO CÁO TỔNG HỢP THEO DÕI HỌC TẬP VÀ ĐIỂM DANH
+          </div>
+          <div className="text-xs text-slate-600 mt-1">
+            Lớp: {currentClass?.className} • Năm học: {currentSchoolYear.name} • GVCN: {currentClass?.homeroomTeacherName}
+          </div>
         </div>
-        <div className="text-xs text-slate-600 mt-1">
-          Lớp: {currentClass?.className} • Năm học: {currentSchoolYear.name} • GVCN: {currentClass?.homeroomTeacherName}
-        </div>
-      </div>
+      )}
 
       {/* Top Banner (Screen Only) */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-5 print:hidden">
@@ -1291,7 +1293,7 @@ export const HomeroomReportsMasterView: React.FC<HomeroomReportsMasterViewProps>
         onClose={() => setPreviewModalOpen(false)}
         documentTitle={previewTitle}
       >
-        {previewContentId === 'homeroom-book' && <HomeroomBookPrintView />}
+        {previewContentId === 'homeroom-book' && <HomeroomBookPrintView isPreviewMode />}
         {previewContentId === 'class-summary' && <ClassSummaryReportView />}
         {previewContentId === 'single-student' && <SingleStudentReportView />}
         {previewContentId === 'export-data' && <DataExportMasterView />}

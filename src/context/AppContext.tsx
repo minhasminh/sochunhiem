@@ -63,6 +63,7 @@ import {
   ClassroomConfig,
   ConductGrade,
   ConductRecord,
+  EducationLevel,
   ConductTerm,
   DeskSeat,
   EvaluationTerm,
@@ -199,6 +200,10 @@ interface AppContextType {
 
   // Classes
   classes: ClassEntity[];
+  visibleClasses: ClassEntity[];
+  currentUserEducationLevel: EducationLevel;
+  getClassEducationLevel: (cls: { grade: string }) => 'TIỂU HỌC' | 'THCS';
+  canViewClass: (classId: string) => boolean;
   currentClass: ClassEntity | null;
   selectClass: (classId: string) => void;
   addClass: (data: Omit<ClassEntity, 'id' | 'createdAt' | 'updatedAt'>) => { success: boolean; message?: string };
@@ -702,10 +707,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const currentSchoolYear =
     schoolYears.find((y) => y.isCurrent) || schoolYears[0] || initialSchoolYears[0];
 
+  // Phân cấp học của lớp: Khối 1-5 -> Cấp Tiểu học, Khối 6-9 -> Cấp THCS
+  const getClassEducationLevel = (cls: { grade: string }): 'TIỂU HỌC' | 'THCS' => {
+    const gradeNum = parseInt(String(cls.grade || '').trim(), 10);
+    if (!Number.isNaN(gradeNum) && gradeNum >= 1 && gradeNum <= 5) {
+      return 'TIỂU HỌC';
+    }
+    return 'THCS';
+  };
+
+  // Xác định cấp học của người dùng hiện tại:
+  // - ADMIN & BGH: xem toàn trường ('ALL')
+  // - Giáo viên (GVCN / GIÁO VIÊN / GVBM): chỉ xem các lớp thuộc cấp học của mình ('TIỂU HỌC' hoặc 'THCS')
+  const currentUserEducationLevel = useMemo<EducationLevel>(() => {
+    if (!currentUser || currentUser.role === 'ADMIN' || currentUser.role === 'BGH') {
+      return 'ALL';
+    }
+
+    const normalizedEmail = (currentUser.email || '').trim().toLowerCase();
+    const normalizedName = (currentUser.name || '').trim().toLowerCase();
+    const linkedTeacher = teachers.find(
+      (t) =>
+        (currentUser.teacherId && t.id === currentUser.teacherId) ||
+        (normalizedEmail && (t.email || '').trim().toLowerCase() === normalizedEmail) ||
+        (normalizedName && (t.fullName || '').trim().toLowerCase() === normalizedName)
+    );
+
+    // 1. Ưu tiên theo lớp đang chủ nhiệm (nếu là GVCN)
+    const findHomeroomClass = (pool: ClassEntity[]) =>
+      pool.find(
+        (c) =>
+          (currentUser.homeroomClassId && c.id === currentUser.homeroomClassId) ||
+          (linkedTeacher?.homeroomClassId && c.id === linkedTeacher.homeroomClassId) ||
+          c.homeroomTeacherId === currentUser.id ||
+          (currentUser.teacherId && c.homeroomTeacherId === currentUser.teacherId) ||
+          (linkedTeacher && c.homeroomTeacherId === linkedTeacher.id) ||
+          (c.homeroomTeacherName &&
+            normalizedName &&
+            c.homeroomTeacherName.trim().toLowerCase() === normalizedName)
+      );
+
+    const activeYearClasses = classes.filter((c) => c.schoolYearId === currentSchoolYear.id);
+    const homeroomClass = findHomeroomClass(activeYearClasses) || findHomeroomClass(classes);
+    if (homeroomClass) {
+      return getClassEducationLevel(homeroomClass);
+    }
+
+    // 2. Tổ chuyên môn thuộc Cấp Tiểu học
+    const dept = (linkedTeacher?.department || currentUser.department || '').trim().toLowerCase();
+    if (dept.includes('1-2-3') || dept.includes('4-5') || dept.includes('tiểu học')) {
+      return 'TIỂU HỌC';
+    }
+
+    // 3. Ghi chú cấp học chính thức trong hồ sơ giáo viên (xử lý GV bộ môn dạy Tiểu học thuộc tổ KHTN/KHXH/TA-GDTC)
+    const notes = linkedTeacher?.notes || '';
+    if (/cấp\s*học\s*:\s*tiểu\s*học/i.test(notes)) {
+      return 'TIỂU HỌC';
+    }
+    if (/cấp\s*học\s*:\s*(thcs|trung\s*học\s*cơ\s*sở)/i.test(notes)) {
+      return 'THCS';
+    }
+
+    // 4. Dựa theo môn dạy hoặc chức danh
+    const subjectAndTitle = `${linkedTeacher?.mainSubject || ''} ${currentUser.subject || ''} ${currentUser.title || ''}`.toLowerCase();
+    if (subjectAndTitle.includes('tiểu học')) {
+      return 'TIỂU HỌC';
+    }
+    if (subjectAndTitle.includes('thcs') || subjectAndTitle.includes('trung học cơ sở')) {
+      return 'THCS';
+    }
+
+    // 5. Dựa theo danh sách lớp được phân công giảng dạy (assignedClasses)
+    const assigned = linkedTeacher?.assignedClasses || [];
+    if (assigned.length > 0) {
+      const levels = new Set(
+        assigned
+          .map((clsName) => {
+            const match = String(clsName).match(/\d+/);
+            if (!match) return null;
+            const g = parseInt(match[0], 10);
+            return g >= 1 && g <= 5 ? 'TIỂU HỌC' : g >= 6 && g <= 9 ? 'THCS' : null;
+          })
+          .filter((lvl): lvl is 'TIỂU HỌC' | 'THCS' => lvl !== null)
+      );
+      if (levels.size === 1) {
+        return Array.from(levels)[0];
+      }
+    }
+
+    // 6. Fallback theo tổ chuyên môn THCS
+    if (dept) {
+      return 'THCS';
+    }
+
+    return 'ALL';
+  }, [currentUser, teachers, classes, currentSchoolYear.id]);
+
+  // Danh sách lớp học mà người dùng hiện tại được phép xem
+  const visibleClasses = useMemo(() => {
+    if (currentUserEducationLevel === 'ALL') return classes;
+    return classes.filter((c) => getClassEducationLevel(c) === currentUserEducationLevel);
+  }, [classes, currentUserEducationLevel]);
+
+  const canViewClass = (classId: string): boolean => {
+    if (currentUserEducationLevel === 'ALL') return true;
+    const target = classes.find((c) => c.id === classId);
+    if (!target) return false;
+    return getClassEducationLevel(target) === currentUserEducationLevel;
+  };
+
   const currentClass = useMemo(() => {
+    const allowedPool = visibleClasses;
+
     // 1. Nếu là GVCN và lớp chủ nhiệm đã được phân công, tự động ưu tiên lớp chủ nhiệm của giáo viên đó
     if (currentUser?.role === 'GVCN') {
-      const gvClass = classes.find(
+      const gvClass = allowedPool.find(
         (c) =>
           c.schoolYearId === currentSchoolYear.id &&
           ((currentUser.homeroomClassId && c.id === currentUser.homeroomClassId) ||
@@ -721,13 +837,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (selectedClassId) {
-      const found = classes.find((c) => c.id === selectedClassId);
+      const found = allowedPool.find((c) => c.id === selectedClassId);
       if (found) return found;
     }
 
     // 2. Dự phòng lớp chủ nhiệm của GVCN
     if (currentUser?.role === 'GVCN') {
-      const gvClass = classes.find(
+      const gvClass = allowedPool.find(
         (c) =>
           c.schoolYearId === currentSchoolYear.id &&
           ((currentUser.homeroomClassId && c.id === currentUser.homeroomClassId) ||
@@ -740,8 +856,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (gvClass) return gvClass;
     }
 
-    return classes.find((c) => c.schoolYearId === currentSchoolYear.id) || classes[0] || null;
-  }, [classes, selectedClassId, currentSchoolYear.id, currentUser]);
+    return allowedPool.find((c) => c.schoolYearId === currentSchoolYear.id) || allowedPool[0] || null;
+  }, [visibleClasses, selectedClassId, currentSchoolYear.id, currentUser]);
+
+  // Đồng bộ lại selectedClassId nếu người dùng vừa đăng nhập có cấp học khác với lớp đang lưu trong localStorage
+  useEffect(() => {
+    if (!currentUser || !currentClass) return;
+    if (selectedClassId !== currentClass.id) {
+      setSelectedClassId(currentClass.id);
+      try {
+        localStorage.setItem(STORAGE_KEYS.SELECTED_CLASS, currentClass.id);
+      } catch (e) {}
+    }
+  }, [currentUser, currentClass, selectedClassId]);
 
   // Students filtered for current class (Single Source of Truth)
   const currentClassStudents = useMemo(() => {
@@ -2174,6 +2301,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Class Management Functions
   const selectClass = (classId: string) => {
+    if (!canViewClass(classId)) return;
     const chosen = classes.find((c) => c.id === classId);
     if (chosen) {
       setSelectedClassId(chosen.id);
@@ -6368,6 +6496,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleLockSchoolYear,
         deleteSchoolYear,
         classes,
+        visibleClasses,
+        currentUserEducationLevel,
+        getClassEducationLevel,
+        canViewClass,
         currentClass,
         selectClass,
         addClass,

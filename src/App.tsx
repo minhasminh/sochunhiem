@@ -31,7 +31,7 @@ const MainContent: React.FC = () => {
   const { activeMenu, currentUser } = useApp();
 
   return (
-    <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto max-w-7xl mx-auto w-full custom-scrollbar">
+    <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto max-w-7xl mx-auto w-full custom-scrollbar print:p-0 print:m-0 print:max-w-none print:overflow-visible">
       {/* Implemented across Stage 1 - Stage 10 */}
       {activeMenu === 'dashboard' && <Stage1Dashboard />}
       {activeMenu === 'class-info' && <ClassInfoHubView />}
@@ -75,10 +75,10 @@ const AppContent: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100/70 text-slate-800 flex flex-col font-sans">
+    <div className="min-h-screen bg-slate-100/70 text-slate-800 flex flex-col font-sans print:min-h-0 print:bg-white print:block">
       <Stage1Header />
       <RoleBanner />
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden print:block print:overflow-visible">
         <Stage1Sidebar />
         <MainContent />
       </div>

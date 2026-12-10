@@ -30,7 +30,8 @@ export const Stage1Header: React.FC = () => {
     schoolYears,
     currentSchoolYear,
     selectSchoolYear,
-    classes,
+    visibleClasses,
+    currentUserEducationLevel,
     currentClass,
     selectClass,
     sidebarOpen,
@@ -47,7 +48,9 @@ export const Stage1Header: React.FC = () => {
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
 
-  const activeYearClasses = classes.filter((c) => c.schoolYearId === currentSchoolYear.id);
+  const activeYearClasses = visibleClasses.filter((c) => c.schoolYearId === currentSchoolYear.id);
+  const primaryClasses = activeYearClasses.filter((cls) => ['1', '2', '3', '4', '5'].includes(cls.grade));
+  const secondaryClasses = activeYearClasses.filter((cls) => ['6', '7', '8', '9'].includes(cls.grade));
 
   const handleManualSync = async () => {
     setIsManualSyncing(true);
@@ -56,7 +59,7 @@ export const Stage1Header: React.FC = () => {
   };
 
   return (
-    <header className="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-xs">
+    <header className="sticky top-0 z-30 bg-white border-b border-slate-200 shadow-xs print:hidden">
       <div className="px-4 py-2.5 sm:px-6 flex items-center justify-between gap-3">
         {/* Left: Mobile hamburger & Logo */}
         <div className="flex items-center gap-3 min-w-0">
@@ -161,24 +164,24 @@ export const Stage1Header: React.FC = () => {
               onChange={(e) => selectClass(e.target.value)}
               className="bg-transparent font-bold focus:outline-hidden cursor-pointer max-w-[200px] truncate"
             >
-              <optgroup label="Cấp Tiểu học (Khối 1 - 5)">
-                {activeYearClasses
-                  .filter((cls) => ['1', '2', '3', '4', '5'].includes(cls.grade))
-                  .map((cls) => (
+              {primaryClasses.length > 0 && (
+                <optgroup label="Cấp Tiểu học (Khối 1 - 5)">
+                  {primaryClasses.map((cls) => (
                     <option key={cls.id} value={cls.id}>
                       Lớp {cls.className} {cls.homeroomTeacherName ? `(${cls.homeroomTeacherName})` : ''}
                     </option>
                   ))}
-              </optgroup>
-              <optgroup label="Cấp Trung học cơ sở (Khối 6 - 9)">
-                {activeYearClasses
-                  .filter((cls) => ['6', '7', '8', '9'].includes(cls.grade))
-                  .map((cls) => (
+                </optgroup>
+              )}
+              {secondaryClasses.length > 0 && (
+                <optgroup label="Cấp Trung học cơ sở (Khối 6 - 9)">
+                  {secondaryClasses.map((cls) => (
                     <option key={cls.id} value={cls.id}>
                       Lớp {cls.className} {cls.homeroomTeacherName ? `(${cls.homeroomTeacherName})` : ''}
                     </option>
                   ))}
-              </optgroup>
+                </optgroup>
+              )}
             </select>
             {currentUser?.role === 'GVCN' &&
               currentClass &&
@@ -192,9 +195,14 @@ export const Stage1Header: React.FC = () => {
                   Lớp bạn CN
                 </span>
               )}
+            {currentUserEducationLevel !== 'ALL' && (
+              <span className="hidden xl:inline-block px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                {currentUserEducationLevel === 'TIỂU HỌC' ? 'Cấp Tiểu học' : 'Cấp THCS'} ({activeYearClasses.length} lớp)
+              </span>
+            )}
             {currentUser?.role === 'BGH' && (
               <span className="hidden xl:inline-block px-2 py-0.5 rounded-md bg-amber-200 text-amber-900 font-bold text-[10px]">
-                Hiệu trưởng ({activeYearClasses.length} lớp)
+                BGH ({activeYearClasses.length} lớp)
               </span>
             )}
             {currentUser?.role === 'ADMIN' && (
@@ -244,7 +252,9 @@ export const Stage1Header: React.FC = () => {
                     ? '🛡️ ADMIN'
                     : currentUser?.role === 'BGH'
                     ? '👁️ BGH (Duyệt)'
-                    : '📋 GVCN'}
+                    : currentUser?.role === 'GVCN'
+                    ? '📋 GVCN'
+                    : '📘 Giáo viên'}
                 </div>
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden lg:block" />

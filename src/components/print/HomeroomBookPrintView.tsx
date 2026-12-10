@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Printer,
   BookOpen,
   Eye,
   Download,
+  FileDown,
+  Loader2,
   Users,
   Clock,
   Calendar,
@@ -31,18 +33,22 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { exportAllDataToSingleWorkbook } from '../../utils/excelExport';
+import { exportElementToPdfA4, printCleanDocument } from '../../utils/homeroomPrint';
 import { PrintPreviewModal } from './PrintPreviewModal';
 
 interface HomeroomBookPrintViewProps {
   onOpenPreview?: (contentId: string, title: string) => void;
+  isPreviewMode?: boolean;
 }
 
 export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
   onOpenPreview,
+  isPreviewMode = false,
 }) => {
   const [internalPreviewOpen, setInternalPreviewOpen] = useState(false);
   const {
-    classes,
+    visibleClasses,
+    currentUserEducationLevel,
     currentClass,
     selectClass,
     classBookApprovals,
@@ -78,8 +84,26 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
   const [approvalComment, setApprovalComment] = useState('');
   const [approvalNotice, setApprovalNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [pdfProgressText, setPdfProgressText] = useState('');
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [printStatusNotice, setPrintStatusNotice] = useState<{
+    type: 'info' | 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+  const bookContainerRef = useRef<HTMLDivElement>(null);
 
-  const activeYearClasses = classes.filter((c) => c.schoolYearId === currentSchoolYear.id);
+  const activeYearClasses = visibleClasses.filter((c) => c.schoolYearId === currentSchoolYear.id);
+
+  useEffect(() => {
+    if (
+      gradeFilter !== 'all' &&
+      gradeFilter !== 'my-department' &&
+      !activeYearClasses.some((c) => c.grade === gradeFilter)
+    ) {
+      setGradeFilter('all');
+    }
+  }, [gradeFilter, activeYearClasses]);
 
   const currentApprovalPermission = currentClass
     ? canApproveClassBook(currentClass.id)
@@ -122,8 +146,63 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
     ? 'Hiệu trưởng nhà trường'
     : 'Quản trị viên / BGH';
 
-  const handlePrint = () => {
-    window.print();
+  const documentTitle = `Sổ chủ nhiệm lớp ${currentClass?.className || ''} - Năm học ${currentSchoolYear.name}`;
+  const pdfFileName = `So_Chu_Nhiem_Lop_${currentClass?.className || 'Lop'}_${currentSchoolYear.name}`;
+
+  const handleExportPdf = async () => {
+    const targetEl = bookContainerRef.current;
+    if (!targetEl || isExportingPdf) return;
+    setIsExportingPdf(true);
+    setPrintStatusNotice(null);
+    setPdfProgressText('Đang chuẩn bị trang A4...');
+    try {
+      await exportElementToPdfA4(targetEl, pdfFileName, (curr, total) => {
+        setPdfProgressText(`Đang tạo PDF (${curr}/${total})...`);
+      });
+      setPrintStatusNotice({
+        type: 'success',
+        text: `Đã xuất thành công file PDF khổ A4 cho Lớp ${currentClass?.className}. Bạn có thể mở file vừa tải để xem hoặc in trực tiếp.`,
+      });
+    } catch (err) {
+      console.error('Export PDF error:', err);
+      setPrintStatusNotice({
+        type: 'error',
+        text: 'Không thể tạo file PDF tự động. Vui lòng thử bấm nút "In Sổ (A4)" hoặc mở ứng dụng ở tab trình duyệt mới.',
+      });
+    } finally {
+      setIsExportingPdf(false);
+      setPdfProgressText('');
+    }
+  };
+
+  const handlePrint = async () => {
+    const targetEl = bookContainerRef.current;
+    if (!targetEl || isPrinting) return;
+    setIsPrinting(true);
+    setPrintStatusNotice(null);
+    try {
+      const result = await printCleanDocument(targetEl, documentTitle);
+      if (result.likelyBlockedBySandbox) {
+        setPrintStatusNotice({
+          type: 'warning',
+          text: 'Trình duyệt đang chặn hộp thoại In trong khung xem nhúng. Hệ thống đang tự động xuất file PDF (A4) sạch để bạn tải về và in ngay!',
+        });
+        setIsPrinting(false);
+        await handleExportPdf();
+        return;
+      }
+    } catch (err) {
+      console.error('Isolated print error:', err);
+      setPrintStatusNotice({
+        type: 'warning',
+        text: 'Không thể mở hộp thoại in trực tiếp. Đang chuyển sang tải file PDF (A4) sạch...',
+      });
+      setIsPrinting(false);
+      await handleExportPdf();
+      return;
+    } finally {
+      setIsPrinting(false);
+    }
   };
 
   const handleExportFullExcel = () => {
@@ -187,12 +266,31 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
     'Nội dung giáo dục địa phương',
   ];
 
+  const isPrimaryClass = Boolean(
+    currentClass && ['1', '2', '3', '4', '5'].includes(String(currentClass.grade).trim())
+  );
+
+  const currentClassStudentIds = new Set(currentClassStudents.map((s) => s.id));
+  const classViolationRecords = violationRecords.filter((v) =>
+    currentClass ? v.classId === currentClass.id || currentClassStudentIds.has(v.studentId) : true
+  );
+  const classProgressEntries = studentProgressEntries.filter((p) =>
+    currentClass ? p.classId === currentClass.id || currentClassStudentIds.has(p.studentId) : true
+  );
+  const classSpecificActivities = classActivities.filter((a) =>
+    currentClass ? a.classId === currentClass.id : true
+  );
+  const classAwardRecords = awardRecords.filter((aw) =>
+    currentClass ? aw.classId === currentClass.id || currentClassStudentIds.has(aw.studentId) : true
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 print:space-y-0">
       {/* =========================================================================
           BGH CLASS SELECTOR & SUPERVISION BAR (SCREEN ONLY)
           Allows Principal & BGH to switch between ANY class in the school with 1 click
           ========================================================================= */}
+      {!isPreviewMode && (
       <div className="bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 rounded-3xl p-5 sm:p-6 text-white shadow-lg shadow-amber-600/20 border border-amber-400/40 print:hidden space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -206,6 +304,10 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                     ? `PHÓ HIỆU TRƯỞNG • DUYỆT SỔ: ${vicePrincipalDepartment || 'CHƯA GÁN TỔ'}`
                     : isBghOrAdmin
                     ? 'BAN GIÁM HIỆU • GIÁM SÁT & KÝ DUYỆT SỔ'
+                    : currentUserEducationLevel === 'TIỂU HỌC'
+                    ? 'CHỌN LỚP XEM SỔ • CẤP TIỂU HỌC (KHỐI 1 - 5)'
+                    : currentUserEducationLevel === 'THCS'
+                    ? 'CHỌN LỚP XEM SỔ • CẤP THCS (KHỐI 6 - 9)'
                     : 'CHỌN LỚP XEM SỔ CHỦ NHIỆM'}
                 </span>
                 <span className="text-amber-100 text-xs font-bold">
@@ -448,8 +550,10 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Top Banner & Control Bar (Screen Only) */}
+      {!isPreviewMode && (
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-5 print:hidden">
         <div>
           <div className="flex items-center gap-3">
@@ -465,7 +569,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                   Năm học {currentSchoolYear.name}
                 </span>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                  Chuẩn Sổ Chủ Nhiệm THCS
+                  {isPrimaryClass ? 'Chuẩn Sổ Chủ Nhiệm Tiểu học' : 'Chuẩn Sổ Chủ Nhiệm THCS'}
                 </span>
                 {currentClassApproval?.isApproved && (
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-800 flex items-center gap-1">
@@ -498,22 +602,71 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={handleExportFullExcel}
             className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-md shadow-emerald-600/30 transition-all cursor-pointer"
           >
-            <Download className="w-4 h-4" /> Xuất File Excel Đầy Đủ
+            <Download className="w-4 h-4" /> Xuất File Excel
           </button>
 
           <button
-            onClick={handlePrint}
-            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-md shadow-indigo-600/30 transition-all cursor-pointer"
+            type="button"
+            onClick={handleExportPdf}
+            disabled={isExportingPdf}
+            className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-md shadow-rose-600/30 transition-all cursor-pointer"
           >
-            <Printer className="w-4 h-4" /> In Sổ / Xuất PDF (A4)
+            {isExportingPdf ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileDown className="w-4 h-4" />
+            )}
+            <span>{isExportingPdf ? pdfProgressText || 'Đang xuất PDF...' : 'Tải PDF (A4)'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrint}
+            disabled={isPrinting || isExportingPdf}
+            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-md shadow-indigo-600/30 transition-all cursor-pointer"
+          >
+            {isPrinting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Printer className="w-4 h-4" />
+            )}
+            <span>{isPrinting ? 'Đang mở lệnh in...' : 'In Sổ (A4)'}</span>
           </button>
         </div>
       </div>
+      )}
+
+      {/* Print / PDF Status Notice (Screen Only) */}
+      {!isPreviewMode && printStatusNotice && (
+        <div
+          className={`rounded-2xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 border print:hidden ${
+            printStatusNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : printStatusNotice.type === 'warning'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : printStatusNotice.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-sky-50 border-sky-200 text-sky-900'
+          }`}
+        >
+          <span>{printStatusNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setPrintStatusNotice(null)}
+            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer shrink-0"
+            title="Đóng thông báo"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Navigation Quick Jump Bar (Screen Only) */}
+      {!isPreviewMode && (
       <div className="bg-white rounded-2xl p-2.5 border border-slate-200 shadow-xs flex items-center gap-2 overflow-x-auto text-xs font-bold print:hidden">
         <span className="text-slate-400 text-[11px] px-2 shrink-0">Chuyển nhanh đến:</span>
         {[
@@ -547,16 +700,21 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
           </button>
         ))}
       </div>
+      )}
 
       {/* =========================================================================
           CONTINUOUS HOMEROOM BOOK PRINT CONTAINER (PAGE BY PAGE A4 FORMAT)
           ========================================================================= */}
-      <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 shadow-md space-y-12 print:p-0 print:border-none print:shadow-none print:space-y-0 text-xs text-slate-800 leading-relaxed font-sans">
+      <div
+        id="homeroom-book-printable"
+        ref={bookContainerRef}
+        className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 shadow-md space-y-12 print:p-0 print:border-none print:shadow-none print:rounded-none print:space-y-0 text-xs text-slate-800 leading-relaxed font-sans"
+      >
 
         {/* ---------------- TRANG BÌA SỔ CHỦ NHIỆM ---------------- */}
         <section
           id="homeroom-section-cover"
-          className="min-h-[920px] flex flex-col justify-between p-8 sm:p-14 border-4 border-double border-slate-900 text-center rounded-2xl print:min-h-screen print:border-4 print:border-double print:border-slate-900 print:rounded-none break-after-page"
+          className="min-h-[920px] flex flex-col justify-between p-8 sm:p-14 border-4 border-double border-slate-900 text-center rounded-2xl print:min-h-[256mm] print:p-10 print:border-4 print:border-double print:border-slate-900 print:rounded-none"
         >
           <div className="space-y-2">
             <div className="text-xs font-bold uppercase tracking-widest text-slate-700">
@@ -576,7 +734,9 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
               SỔ CHỦ NHIỆM
             </h1>
             <p className="text-xs uppercase tracking-widest text-slate-500 font-bold">
-              (DÀNH CHO GIÁO VIÊN CHỦ NHIỆM LỚP THCS)
+              {isPrimaryClass
+                ? '(DÀNH CHO GIÁO VIÊN CHỦ NHIỆM LỚP TIỂU HỌC)'
+                : '(DÀNH CHO GIÁO VIÊN CHỦ NHIỆM LỚP THCS)'}
             </p>
 
             <div className="pt-8 space-y-3 max-w-sm mx-auto text-left text-sm font-bold bg-slate-50 p-6 rounded-2xl border border-slate-300">
@@ -613,7 +773,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN I: KẾ HOẠCH & TỔ CHỨC LỚP HỌC ---------------- */}
         <section
           id="homeroom-section-part1"
-          className="pt-10 print:pt-4 break-before-page space-y-6"
+          className="pt-10 print:pt-0 break-before-page space-y-6"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -629,7 +789,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             <h3 className="font-bold text-xs uppercase text-indigo-950">
               1. ĐẶC ĐIỂM TÌNH HÌNH LỚP HỌC
             </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-3">
               <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
                 <strong className="text-emerald-800 text-[11px] block uppercase font-bold">Thuận lợi:</strong>
                 <p className="text-slate-700 text-[11px]">
@@ -771,7 +931,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN II: SƠ YẾU LÝ LỊCH TRÍCH NGANG HỌC SINH ---------------- */}
         <section
           id="homeroom-section-part2"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -782,7 +942,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto print:overflow-visible">
             <table className="w-full text-left border-collapse border border-slate-300 text-[10px]">
               <thead>
                 <tr className="bg-slate-100 font-bold text-slate-800 uppercase">
@@ -819,7 +979,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN III: THEO DÕI CHUYÊN CẦN & ĐIỂM DANH ---------------- */}
         <section
           id="homeroom-section-part3"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -830,7 +990,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto print:overflow-visible">
             <table className="w-full text-left border-collapse border border-slate-300 text-[10px]">
               <thead>
                 <tr className="bg-slate-100 font-bold text-slate-800 uppercase">
@@ -877,7 +1037,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN IV: BẢNG TỔNG HỢP KẾT QUẢ HỌC TẬP (TT22) ---------------- */}
         <section
           id="homeroom-section-part4"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -888,7 +1048,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto print:overflow-visible">
             <table className="w-full text-left border-collapse border border-slate-300 text-[9px]">
               <thead>
                 <tr className="bg-slate-100 font-bold text-slate-800 uppercase">
@@ -960,7 +1120,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN V: RÈN LUYỆN, VI PHẠM & TIẾN BỘ ---------------- */}
         <section
           id="homeroom-section-part5"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -971,13 +1131,13 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-1 gap-4">
             {/* Vi phạm */}
             <div className="space-y-2">
               <h3 className="font-bold text-xs uppercase text-indigo-950">
                 1. SỔ THEO DÕI VI PHẠM NỀ NẾP & BIỆN PHÁP GIÁO DỤC
               </h3>
-              {violationRecords.length === 0 ? (
+              {classViolationRecords.length === 0 ? (
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-slate-600 text-center text-[11px]">
                   ✓ Toàn bộ học sinh trong lớp chấp hành nghiêm chỉnh nội quy nhà trường.
                 </div>
@@ -992,7 +1152,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {violationRecords.map((v) => {
+                    {classViolationRecords.map((v) => {
                       const st = currentClassStudents.find((s) => s.id === v.studentId);
                       return (
                         <tr key={v.id}>
@@ -1013,29 +1173,35 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
               <h3 className="font-bold text-xs uppercase text-indigo-950">
                 2. NHẬT KÝ THEO DÕI SỰ TIẾN BỘ CỦA HỌC SINH
               </h3>
-              <table className="w-full text-left border-collapse border border-slate-300 text-[10px]">
-                <thead>
-                  <tr className="bg-slate-100 font-bold text-slate-800 uppercase">
-                    <th className="p-1.5 border border-slate-300 w-16">Thời điểm</th>
-                    <th className="p-1.5 border border-slate-300">Học sinh</th>
-                    <th className="p-1.5 border border-slate-300">Mức độ tiến bộ</th>
-                    <th className="p-1.5 border border-slate-300">Kết quả chuyển biến</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {studentProgressEntries.map((p) => {
-                    const st = currentClassStudents.find((s) => s.id === p.studentId);
-                    return (
-                      <tr key={p.id}>
-                        <td className="p-1.5 border border-slate-300 font-mono text-[9px]">{p.timestamp}</td>
-                        <td className="p-1.5 border border-slate-300 font-bold">{st?.fullName || 'Học sinh'}</td>
-                        <td className="p-1.5 border border-slate-300 font-semibold text-emerald-800">{p.progressLevel}</td>
-                        <td className="p-1.5 border border-slate-300 text-slate-600">{p.result}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              {classProgressEntries.length === 0 ? (
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-slate-600 text-center text-[11px]">
+                  Chưa có nhật ký ghi nhận tiến bộ riêng cho lớp này.
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse border border-slate-300 text-[10px]">
+                  <thead>
+                    <tr className="bg-slate-100 font-bold text-slate-800 uppercase">
+                      <th className="p-1.5 border border-slate-300 w-16">Thời điểm</th>
+                      <th className="p-1.5 border border-slate-300">Học sinh</th>
+                      <th className="p-1.5 border border-slate-300">Mức độ tiến bộ</th>
+                      <th className="p-1.5 border border-slate-300">Kết quả chuyển biến</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {classProgressEntries.map((p) => {
+                      const st = currentClassStudents.find((s) => s.id === p.studentId);
+                      return (
+                        <tr key={p.id}>
+                          <td className="p-1.5 border border-slate-300 font-mono text-[9px]">{p.timestamp}</td>
+                          <td className="p-1.5 border border-slate-300 font-bold">{st?.fullName || 'Học sinh'}</td>
+                          <td className="p-1.5 border border-slate-300 font-semibold text-emerald-800">{p.progressLevel}</td>
+                          <td className="p-1.5 border border-slate-300 text-slate-600">{p.result}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         </section>
@@ -1043,7 +1209,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN VI: HOẠT ĐỘNG, THI ĐUA & KHEN THƯỞNG ---------------- */}
         <section
           id="homeroom-section-part6"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -1071,21 +1237,29 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {classActivities.map((act) => (
-                    <tr key={act.id}>
-                      <td className="p-1.5 border border-slate-300 font-mono text-[9px]">{act.date}</td>
-                      <td className="p-1.5 border border-slate-300 font-bold">{act.name}</td>
-                      <td className="p-1.5 border border-slate-300">{act.location}</td>
-                      <td className="p-1.5 border border-slate-300 text-center font-bold">{act.participantStudentIds.length} HS</td>
-                      <td className="p-1.5 border border-slate-300 text-emerald-800">{act.result}</td>
+                  {classSpecificActivities.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-2 border border-slate-300 text-center text-slate-500 italic">
+                        Chưa có hoạt động phong trào được ghi nhận.
+                      </td>
                     </tr>
-                  ))}
+                  ) : (
+                    classSpecificActivities.map((act) => (
+                      <tr key={act.id}>
+                        <td className="p-1.5 border border-slate-300 font-mono text-[9px]">{act.date}</td>
+                        <td className="p-1.5 border border-slate-300 font-bold">{act.name}</td>
+                        <td className="p-1.5 border border-slate-300">{act.location}</td>
+                        <td className="p-1.5 border border-slate-300 text-center font-bold">{act.participantStudentIds.length} HS</td>
+                        <td className="p-1.5 border border-slate-300 text-emerald-800">{act.result}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
 
             {/* Thi đua & Khen thưởng */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-1 gap-4">
               <div>
                 <h3 className="font-bold text-xs uppercase text-indigo-950 mb-1.5">
                   2. KẾT QUẢ THI ĐUA 4 TỔ TỰ QUẢN (6 TIÊU CHÍ)
@@ -1128,17 +1302,25 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {awardRecords.map((aw) => {
-                      const st = currentClassStudents.find((s) => s.id === aw.studentId);
-                      return (
-                        <tr key={aw.id}>
-                          <td className="p-1.5 border border-slate-300 font-mono text-[9px]">{aw.date}</td>
-                          <td className="p-1.5 border border-slate-300 font-bold">{st?.fullName || 'Học sinh'}</td>
-                          <td className="p-1.5 border border-slate-300 text-amber-900 font-semibold">{aw.achievement}</td>
-                          <td className="p-1.5 border border-slate-300 text-center font-bold text-indigo-900">{aw.level}</td>
-                        </tr>
-                      );
-                    })}
+                    {classAwardRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="p-2 border border-slate-300 text-center text-slate-500 italic">
+                          Chưa có danh sách khen thưởng được ghi nhận.
+                        </td>
+                      </tr>
+                    ) : (
+                      classAwardRecords.map((aw) => {
+                        const st = currentClassStudents.find((s) => s.id === aw.studentId);
+                        return (
+                          <tr key={aw.id}>
+                            <td className="p-1.5 border border-slate-300 font-mono text-[9px]">{aw.date}</td>
+                            <td className="p-1.5 border border-slate-300 font-bold">{st?.fullName || 'Học sinh'}</td>
+                            <td className="p-1.5 border border-slate-300 text-amber-900 font-semibold">{aw.achievement}</td>
+                            <td className="p-1.5 border border-slate-300 text-center font-bold text-indigo-900">{aw.level}</td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1149,7 +1331,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN VII: BÁO CÁO TỔNG KẾT NĂM HỌC (7 MỤC) ---------------- */}
         <section
           id="homeroom-section-part7"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -1195,7 +1377,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
         {/* ---------------- PHẦN VIII: BẢNG TỔNG HỢP NHẬN XÉT HỌC SINH ---------------- */}
         <section
           id="homeroom-section-part8"
-          className="pt-10 print:pt-4 break-before-page space-y-4"
+          className="pt-10 print:pt-0 break-before-page space-y-4"
         >
           <div className="border-b-2 border-slate-900 pb-2 flex items-center justify-between">
             <h2 className="text-base font-black uppercase text-slate-900 tracking-tight">
@@ -1206,7 +1388,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto print:overflow-visible">
             <table className="w-full text-left border-collapse border border-slate-300 text-[10px]">
               <thead>
                 <tr className="bg-slate-100 font-bold text-slate-800 uppercase">
@@ -1239,14 +1421,16 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
           </div>
 
           {/* Phê duyệt chính thức của Ban Giám Hiệu ở trang cuối sổ */}
-          <div className="pt-10 border-t-2 border-slate-900 grid grid-cols-2 text-center text-xs">
+          <div className="pt-10 border-t-2 border-slate-900 grid grid-cols-2 text-center text-xs print-avoid-break">
             <div className="space-y-4 flex flex-col items-center">
               <div>
                 <div className="font-bold text-slate-900 uppercase tracking-wide">
                   BAN GIÁM HIỆU PHÊ DUYỆT SỔ
                 </div>
                 <div className="text-[10px] text-slate-500 italic">
-                  (Ký duyệt điện tử và đóng dấu số hóa)
+                  {currentClassApproval?.isApproved
+                    ? '(Ký duyệt điện tử và đóng dấu số hóa)'
+                    : '(Ký, đóng dấu và ghi rõ họ tên)'}
                 </div>
               </div>
 
@@ -1275,9 +1459,9 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                   )}
                 </div>
               ) : (
-                <div className="h-24 flex flex-col items-center justify-center text-slate-400 italic text-[11px] border border-dashed border-slate-200 rounded-xl px-4">
-                  <span>(Chờ Ban Giám Hiệu kiểm tra & ký duyệt)</span>
-                  {canApproveCurrentClass && (
+                <div className="h-24 flex flex-col items-center justify-center text-slate-400 italic text-[11px] border border-dashed border-slate-200 rounded-xl px-4 print:border-none">
+                  <span className="print:hidden">(Chờ Ban Giám Hiệu kiểm tra & ký duyệt)</span>
+                  {canApproveCurrentClass && !isPreviewMode && (
                     <button
                       onClick={openApprovalModal}
                       className="mt-1 text-amber-700 hover:text-amber-800 font-bold text-[10px] underline cursor-pointer print:hidden"
@@ -1319,7 +1503,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
       </div>
 
       {/* Principal Approval Modal (Screen Only) */}
-      {approvalModalOpen && (
+      {!isPreviewMode && approvalModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 print:hidden animate-in fade-in duration-150">
           <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-lg w-full shadow-2xl border border-slate-200 space-y-5">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
@@ -1436,13 +1620,15 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
       )}
 
       {/* Standalone Print Preview Modal */}
-      <PrintPreviewModal
-        isOpen={internalPreviewOpen}
-        onClose={() => setInternalPreviewOpen(false)}
-        documentTitle={`Sổ chủ nhiệm lớp ${currentClass?.className} - Năm học ${currentSchoolYear.name}`}
-      >
-        <HomeroomBookPrintView />
-      </PrintPreviewModal>
+      {!isPreviewMode && (
+        <PrintPreviewModal
+          isOpen={internalPreviewOpen}
+          onClose={() => setInternalPreviewOpen(false)}
+          documentTitle={`Sổ chủ nhiệm lớp ${currentClass?.className} - Năm học ${currentSchoolYear.name}`}
+        >
+          <HomeroomBookPrintView isPreviewMode />
+        </PrintPreviewModal>
+      )}
     </div>
   );
 };

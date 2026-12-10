@@ -748,7 +748,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   currentClassId,
   currentSchoolYearId,
 }) => {
-  const { classes, currentClass, students, currentUser } = useApp();
+  const { visibleClasses: classes, currentClass, students, currentUser } = useApp();
 
   const isAdmin = currentUser?.role === 'ADMIN' || currentUser?.dutyRole === 'Quản trị viên';
 

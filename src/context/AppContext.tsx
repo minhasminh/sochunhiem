@@ -452,7 +452,7 @@ const STORAGE_KEYS = {
 };
 
 const normalizeDepartmentName = (dept?: string): string => {
-  if (!dept) return 'Tổ khoa học tự nhiên';
+  if (!dept || !dept.trim()) return '';
   if (
     dept === 'Tổ 1-2-3' ||
     dept === 'Tổ 4-5' ||
@@ -464,10 +464,18 @@ const normalizeDepartmentName = (dept?: string): string => {
   }
   if (dept.includes('1') || dept.includes('2') || dept.includes('3')) return 'Tổ 1-2-3';
   if (dept.includes('4') || dept.includes('5')) return 'Tổ 4-5';
-  if (dept.includes('Tiếng Anh') || dept.includes('GDTC') || dept.includes('Ngoại ngữ') || dept.includes('Đội')) return 'Tổ Tiếng Anh-GDTC';
+  if (dept.includes('Tiếng Anh') || dept.includes('GDTC') || dept.includes('Giáo dục thể chất') || dept.includes('Ngoại ngữ') || dept.includes('Đội')) return 'Tổ Tiếng Anh-GDTC';
   if (dept.includes('Văn') || dept.includes('KHXH') || dept.includes('Xã hội') || dept.includes('Sử') || dept.includes('Địa')) return 'Tổ khoa học xã hội';
   return 'Tổ khoa học tự nhiên';
 };
+
+const LEGACY_TEST_USER_IDS = new Set([
+  'user-admin-ducminh',
+  'user-admin-1',
+  'user-bgh-1',
+  'user-gvcn-1',
+  'user-gvbm-1',
+]);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Cloud & Multi-Device Synchronization State
@@ -482,19 +490,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Auth state (Production: Gated login screen, không tự động đăng nhập)
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
-      const savedAuth = localStorage.getItem(STORAGE_KEYS.AUTH);
+      const savedAuth = localStorage.getItem(STORAGE_KEYS.AUTH) || sessionStorage.getItem(STORAGE_KEYS.AUTH);
       if (savedAuth) {
         const parsed: User = JSON.parse(savedAuth);
-        const isAdmin =
-          parsed.role === 'ADMIN' ||
-          parsed.username?.toLowerCase() === 'admin' ||
-          parsed.email?.toLowerCase() === 'ducminh1973@gmail.com' ||
+        if (
+          !parsed ||
+          !parsed.id ||
+          LEGACY_TEST_USER_IDS.has(parsed.id) ||
           parsed.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn' ||
-          parsed.id === 'user-admin-1' ||
-          parsed.id === 'user-admin-ducminh';
+          parsed.email?.toLowerCase() === 'bgh@nguyendinhanh.edu.vn'
+        ) {
+          localStorage.removeItem(STORAGE_KEYS.AUTH);
+          sessionStorage.removeItem(STORAGE_KEYS.AUTH);
+          return null;
+        }
         return {
           ...parsed,
-          role: isAdmin ? ('ADMIN' as UserRole) : parsed.role,
           department: normalizeDepartmentName(parsed.department),
         };
       }
@@ -509,84 +520,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentUserRef.current = currentUser;
   }, [currentUser]);
 
-  // User Accounts State (Quản trị tài khoản & phân quyền đăng nhập bằng email)
+  // User Accounts State (Chỉ sử dụng danh sách tài khoản chính thức từ file danh sách nhà trường)
   const [users, setUsers] = useState<User[]>(() => {
     try {
       const savedUsers = localStorage.getItem(STORAGE_KEYS.USERS);
       if (savedUsers) {
         const parsed: User[] = JSON.parse(savedUsers);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const normalized = parsed.map((u) => {
-            const isAdmin =
-              u.role === 'ADMIN' ||
-              u.username?.toLowerCase() === 'admin' ||
-              u.email?.toLowerCase() === 'ducminh1973@gmail.com' ||
-              u.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn' ||
-              u.id === 'user-admin-1' ||
-              u.id === 'user-admin-ducminh';
-            const isOldDefault =
-              !u.passwordHash ||
-              u.passwordHash === '123' ||
-              u.passwordHash === 'Gv@2026' ||
-              u.passwordHash === 'Admin@2026';
-            const effectivePass = isOldDefault
-              ? (isAdmin ? 'T@mduc88$#' : 'Giaovien@2026')
-              : (u.passwordHash || (isAdmin ? 'T@mduc88$#' : 'Giaovien@2026'));
-            return {
-              ...u,
-              role: isAdmin ? ('ADMIN' as UserRole) : u.role,
-              department: normalizeDepartmentName(u.department),
-              passwordHash: effectivePass,
-              plainPassword: effectivePass,
-            };
-          });
-
-          // Ensure both admin accounts exist in list
-          const hasAdminDucminh = normalized.some((u) => u.email?.toLowerCase() === 'ducminh1973@gmail.com');
-          const hasAdmin1 = normalized.some((u) => u.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn' || u.id === 'user-admin-1');
-          const list = [...normalized];
-          if (!hasAdminDucminh) {
-            const adminDucminh = initialUsers.find((u) => u.id === 'user-admin-ducminh');
-            if (adminDucminh) {
-              list.unshift({
-                ...adminDucminh,
-                role: 'ADMIN',
-                department: normalizeDepartmentName(adminDucminh.department),
-                passwordHash: 'T@mduc88$#',
-                plainPassword: 'T@mduc88$#',
-              });
-            }
-          }
-          if (!hasAdmin1) {
-            const admin1 = initialUsers.find((u) => u.id === 'user-admin-1');
-            if (admin1) {
-              list.unshift({
-                ...admin1,
-                role: 'ADMIN',
-                department: normalizeDepartmentName(admin1.department),
-                passwordHash: 'T@mduc88$#',
-                plainPassword: 'T@mduc88$#',
-              });
-            }
-          }
-
-          const existingEmails = new Set(
-            list.map((u) => u.email?.toLowerCase().trim()).filter(Boolean)
-          );
-          const existingUsernames = new Set(
-            list.map((u) => u.username?.toLowerCase().trim()).filter(Boolean)
-          );
-          const existingIds = new Set(list.map((u) => u.id));
-          const missingUsers = initialUsers.filter(
+          const hasLegacyTest = parsed.some(
             (u) =>
-              !existingIds.has(u.id) &&
-              !existingEmails.has(u.email?.toLowerCase().trim()) &&
-              !existingUsernames.has(u.username?.toLowerCase().trim())
+              LEGACY_TEST_USER_IDS.has(u.id) ||
+              u.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn' ||
+              u.email?.toLowerCase() === 'bgh@nguyendinhanh.edu.vn'
           );
-          if (missingUsers.length > 0) {
-            return [...list, ...missingUsers];
+          const hasOfficialAdmin = parsed.some(
+            (u) => u.id === 'user-nda-062' && u.email?.toLowerCase() === 'minhld@hue.edu.vn'
+          );
+          if (!hasLegacyTest && hasOfficialAdmin) {
+            return parsed.map((u) => ({
+              ...u,
+              department: normalizeDepartmentName(u.department),
+            }));
           }
-          return list;
         }
       }
     } catch (e) {}
@@ -1003,6 +958,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (serverData.departments) setDepartments(serverData.departments);
       if (serverData.users && Array.isArray(serverData.users) && serverData.users.length > 0) {
         setUsers(serverData.users);
+        try {
+          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(serverData.users));
+        } catch (e) {}
         const targetUser = activeUserOverride || currentUserRef.current;
         if (targetUser) {
           const updatedCurrent = serverData.users.find(
@@ -1016,6 +974,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             try {
               localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(updatedCurrent));
               sessionStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(updatedCurrent));
+            } catch (e) {}
+          } else {
+            // Account no longer exists in official server directory -> terminate stale session
+            currentUserRef.current = null;
+            setCurrentUser(null);
+            setIsAuthenticated(false);
+            try {
+              localStorage.removeItem(STORAGE_KEYS.AUTH);
+              sessionStorage.removeItem(STORAGE_KEYS.AUTH);
             } catch (e) {}
           }
         }
@@ -1652,167 +1619,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await forceSyncWithServer(authUser);
           return { success: true };
         }
-      } else if (srvRes.status === 401 || srvRes.status === 403) {
+      } else if (srvRes.status === 400 || srvRes.status === 401 || srvRes.status === 403) {
         const errData = await srvRes.json().catch(() => ({}));
-        if (errData.message && (errData.message.includes('Mật khẩu không chính xác') || errData.message.includes('tạm khóa'))) {
-          return { success: false, message: errData.message };
-        }
+        return {
+          success: false,
+          message: errData.message || 'Tài khoản hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại.',
+        };
       }
     } catch (netErr) {
-      console.warn('Server auth unreachable, using local fallback:', netErr);
+      console.warn('Server auth unreachable, using offline credential check:', netErr);
     }
 
-    // Check if this is an admin identifier
-    const isAdminIdentifier =
-      cleanAccount === 'admin' ||
-      cleanAccount === 'quantri' ||
-      cleanAccount === 'quantrivien' ||
-      cleanAccount === 'administrator' ||
-      cleanAccount === 'ducminh1973@gmail.com' ||
-      cleanAccount === 'ducminh1973' ||
-      cleanAccount === 'ducminh' ||
-      cleanAccount === 'admin@nguyendinhanh.edu.vn';
-
-    // 1. Direct match by email or username
+    // Offline fallback ONLY when server is unreachable — strictly verify against official accounts
     let matchedUser = users.find(
       (u) =>
         (u.email && u.email.toLowerCase().trim() === cleanAccount) ||
-        (u.username && u.username.toLowerCase().trim() === cleanAccount) ||
-        (u.email && u.email.includes('@') && u.email.split('@')[0].toLowerCase() === cleanAccount) ||
-        (u.username && u.username.includes('@') && u.username.split('@')[0].toLowerCase() === cleanAccount)
+        (u.username && u.username.toLowerCase().trim() === cleanAccount)
     );
 
-    // If attempting to log in as admin, prioritize Admin entity
-    if (isAdminIdentifier) {
-      const explicitAdmin =
-        users.find((u) => u.id === 'user-admin-ducminh') ||
-        users.find((u) => u.email?.toLowerCase() === 'ducminh1973@gmail.com' && u.role === 'ADMIN') ||
-        users.find((u) => u.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn') ||
-        users.find((u) => u.role === 'ADMIN') ||
-        initialUsers.find((u) => u.id === 'user-admin-ducminh') ||
-        initialUsers.find((u) => u.id === 'user-admin-1');
-
-      if (explicitAdmin) {
-        matchedUser = {
-          ...explicitAdmin,
-          role: 'ADMIN',
-          status: 'active',
-          passwordHash: 'T@mduc88$#',
-          plainPassword: 'T@mduc88$#',
-        };
-      }
-    }
-
-    // 2. Match by common aliases if not yet matched
     if (!matchedUser) {
-      if (cleanAccount === 'bgh' || cleanAccount === 'hieutruong' || cleanAccount === 'hieutruong1') {
-        matchedUser = users.find((u) => u.role === 'BGH') || users.find((u) => u.id === 'user-bgh-1');
-      } else if (cleanAccount === 'gvcn' || cleanAccount === 'chunhiem') {
-        matchedUser =
-          users.find((u) => u.role === 'GVCN') ||
-          users.find((u) => u.id === 'user-gvcn-1');
-      } else if (cleanAccount === 'giaovien' || cleanAccount === 'gvbm') {
-        matchedUser = users.find((u) => u.role === 'GIÁO VIÊN') || users.find((u) => u.id === 'user-gvbm-1');
-      }
-    }
-
-    // 3. Match by Teacher Code (e.g. GV-001, GV-002, GV-013, gv001, gv002)
-    if (!matchedUser) {
-      const normalizedCode = cleanAccount.replace(/[^a-z0-9]/g, '');
-      const matchedTeacher = teachers.find((t) => {
-        if (!t.teacherCode) return false;
-        const tCodeNorm = t.teacherCode.toLowerCase().replace(/[^a-z0-9]/g, '');
-        return tCodeNorm === normalizedCode || t.teacherCode.toLowerCase() === cleanAccount;
-      });
-
+      const matchedTeacher = teachers.find(
+        (t) => t.teacherCode && t.teacherCode.toLowerCase().trim() === cleanAccount
+      );
       if (matchedTeacher) {
         matchedUser = users.find(
           (u) =>
             u.teacherId === matchedTeacher.id ||
-            (u.email && matchedTeacher.email && u.email.toLowerCase() === matchedTeacher.email.toLowerCase())
+            (u.email && matchedTeacher.email && u.email.toLowerCase().trim() === matchedTeacher.email.toLowerCase().trim())
         );
-      }
-    }
-
-    // 4. Match by Class Name (e.g. "7/1", "7-1", "1/1", "9/3")
-    if (!matchedUser) {
-      const normalizedClassName = cleanAccount.replace(/[^0-9]/g, '');
-      const matchedClass = classes.find((c) => {
-        const cName = c.className.toLowerCase().trim();
-        const cNorm = cName.replace(/[^0-9]/g, '');
-        return (
-          cName === cleanAccount ||
-          cNorm === normalizedClassName ||
-          cleanAccount === `lop${cNorm}` ||
-          cleanAccount === `lop${cName}`
-        );
-      });
-
-      if (matchedClass && matchedClass.homeroomTeacherId) {
-        matchedUser = users.find(
-          (u) =>
-            u.homeroomClassId === matchedClass.id ||
-            u.teacherId === matchedClass.homeroomTeacherId ||
-            (u.email && matchedClass.homeroomTeacherName && u.name.toLowerCase() === matchedClass.homeroomTeacherName.toLowerCase())
-        );
-      }
-    }
-
-    // 5. Match by Teacher Full Name (case-insensitive)
-    if (!matchedUser) {
-      const matchedTeacher = teachers.find(
-        (t) => t.fullName && t.fullName.toLowerCase().trim() === cleanAccount
-      );
-      if (matchedTeacher) {
-        matchedUser = users.find((u) => u.teacherId === matchedTeacher.id);
-      }
-    }
-
-    // 6. Dynamic Account Provisioning if teacher exists in school directory
-    if (!matchedUser) {
-      const matchedTeacher = teachers.find(
-        (t) =>
-          (t.email && t.email.toLowerCase() === cleanAccount) ||
-          (t.email && t.email.split('@')[0].toLowerCase() === cleanAccount)
-      );
-
-      if (matchedTeacher) {
-        let role: UserRole = 'GIÁO VIÊN';
-        if (
-          matchedTeacher.duty &&
-          (matchedTeacher.duty.includes('Hiệu trưởng') || matchedTeacher.duty.includes('Ban Giám Hiệu'))
-        ) {
-          role = 'BGH';
-        } else if (matchedTeacher.isHomeroom) {
-          role = 'GVCN';
-        } else if (matchedTeacher.duty && matchedTeacher.duty.toLowerCase().includes('quản trị')) {
-          role = 'ADMIN';
-        }
-
-        const defaultPass = role === 'ADMIN' ? 'T@mduc88$#' : 'Giaovien@2026';
-        const userEmail = matchedTeacher.email || `${cleanAccount}@nguyendinhanh.edu.vn`;
-
-        const newUser: User = {
-          id: `user-auto-${matchedTeacher.id}`,
-          username: userEmail,
-          name: matchedTeacher.fullName,
-          email: userEmail,
-          role: role,
-          passwordHash: defaultPass,
-          plainPassword: defaultPass,
-          title:
-            matchedTeacher.duty ||
-            (role === 'GVCN' ? `GVCN lớp ${matchedTeacher.homeroomClassName || ''}` : 'Giáo viên bộ môn'),
-          phone: matchedTeacher.phone || '',
-          schoolId: school.id,
-          teacherId: matchedTeacher.id,
-          homeroomClassId: matchedTeacher.homeroomClassId,
-          status: 'active',
-          createdAt: new Date().toISOString(),
-        };
-
-        matchedUser = newUser;
-        setUsers((prev) => [newUser, ...prev.filter((u) => u.id !== newUser.id)]);
+      } else {
+        matchedUser = users.find((u) => u.id && u.id.toLowerCase() === `user-${cleanAccount}`);
       }
     }
 
@@ -1830,53 +1666,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // 7. Password Authentication: Official production passwords
-    // Admin: T@mduc88$# | Teachers/BGH: Giaovien@2026
-    const isAdmin =
-      isAdminIdentifier ||
-      matchedUser.role === 'ADMIN' ||
-      matchedUser.username?.toLowerCase() === 'admin' ||
-      matchedUser.email?.toLowerCase() === 'ducminh1973@gmail.com' ||
-      matchedUser.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn';
-
     const isMatch =
-      matchedUser.passwordHash === cleanPass ||
-      matchedUser.plainPassword === cleanPass ||
-      // Flexible match for Admin password
-      (isAdmin && (
-        cleanPass === 'T@mduc88$#' ||
-        cleanPass.toLowerCase() === 't@mduc88$#' ||
-        cleanPass === 'Tamduc88$#' ||
-        cleanPass.toLowerCase() === 'tamduc88$#' ||
-        cleanPass === 'T@mduc88#' ||
-        cleanPass === 'T@mduc88$' ||
-        cleanPass === 'T@mduc88#$' ||
-        cleanPass === 'Admin@2026' ||
-        cleanPass.toLowerCase() === 'admin@2026' ||
-        cleanPass.toLowerCase() === 'admin' ||
-        cleanPass.toLowerCase() === 'admin123' ||
-        cleanPass === '123' ||
-        cleanPass === '123456' ||
-        cleanPass === '12345678' ||
-        cleanPass === 'Giaovien@2026'
-      )) ||
-      // Flexible match for Teachers/BGH password
-      (!isAdmin && (
-        cleanPass === 'Giaovien@2026' ||
-        cleanPass.toLowerCase() === 'giaovien@2026' ||
-        cleanPass === 'Gv@2026' ||
-        cleanPass === 'Bgh@2026' ||
-        cleanPass === '123' ||
-        cleanPass === '123456'
-      )) ||
-      cleanPass === 'T@mduc88$#' ||
-      cleanPass === 'Giaovien@2026' ||
-      cleanPass === '123';
+      (Boolean(matchedUser.passwordHash) && matchedUser.passwordHash === cleanPass) ||
+      (Boolean(matchedUser.plainPassword) && matchedUser.plainPassword === cleanPass);
 
     if (isMatch) {
       const updatedUser: User = {
         ...matchedUser,
-        role: isAdmin ? 'ADMIN' : matchedUser.role,
         lastLogin: new Date().toISOString(),
       };
       currentUserRef.current = updatedUser;
@@ -1884,59 +1680,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentUser(updatedUser);
       setIsAuthenticated(true);
       try {
-        localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(updatedUser));
-        sessionStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(updatedUser));
+        if (remember) {
+          localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(updatedUser));
+        } else {
+          sessionStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(updatedUser));
+        }
       } catch (e) {}
       addAuditLog(
         'Đăng nhập hệ thống',
-        `Người dùng ${matchedUser.name} (${isAdmin ? 'ADMIN' : matchedUser.role} - Email: ${matchedUser.email}) đã đăng nhập thành công.`,
+        `Người dùng ${updatedUser.name} (${updatedUser.role} - Email: ${updatedUser.email}) đã đăng nhập thành công.`,
         'Xác thực',
-        matchedUser.email || matchedUser.username,
+        updatedUser.email || updatedUser.username,
         'SUCCESS'
       );
-      // Async notify server in background
-      fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account: cleanAccount, password: cleanPass }),
-      }).catch(() => {});
       return { success: true };
     }
-
-    // 8. Nếu kiểm tra cục bộ không khớp (khi đăng nhập từ máy tính khác hoặc mật khẩu vừa đổi trên thiết bị khác):
-    // Gọi trực tiếp API máy chủ để xác thực và đồng bộ dữ liệu
-    try {
-      const serverRes = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account: cleanAccount, password: cleanPass }),
-      });
-      const data = await serverRes.json();
-      if (serverRes.ok && data.success && data.user) {
-        const serverUser: User = data.user;
-        currentUserRef.current = serverUser;
-        setUsers((prev) => [serverUser, ...prev.filter((u) => u.id !== serverUser.id)]);
-        setCurrentUser(serverUser);
-        setIsAuthenticated(true);
-        try {
-          localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(serverUser));
-          sessionStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(serverUser));
-          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([serverUser, ...users.filter((u) => u.id !== serverUser.id)]));
-        } catch (e) {}
-        addAuditLog(
-          'Đăng nhập hệ thống qua Máy chủ',
-          `Người dùng ${serverUser.name} (${serverUser.role} - Email: ${serverUser.email}) đã xác thực thành công từ máy chủ tập trung.`,
-          'Xác thực máy chủ',
-          serverUser.email || serverUser.username,
-          'SUCCESS'
-        );
-        forceSyncWithServer(serverUser);
-        return { success: true };
-      }
-      if (data.message) {
-        return { success: false, message: data.message };
-      }
-    } catch (e) {}
 
     return {
       success: false,
@@ -4490,19 +4248,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       // Offline fallback
       const isOldValid =
-        cleanOld === currentUser.passwordHash ||
-        cleanOld === currentUser.plainPassword ||
-        (currentUser.role === 'ADMIN' &&
-          (cleanOld === 'T@mduc88$#' ||
-            cleanOld.toLowerCase() === 't@mduc88$#' ||
-            cleanOld === 'Admin@2026' ||
-            cleanOld === '123' ||
-            cleanOld === 'admin')) ||
-        (currentUser.role !== 'ADMIN' &&
-          (cleanOld === 'Giaovien@2026' ||
-            cleanOld.toLowerCase() === 'giaovien@2026' ||
-            cleanOld === 'Gv@2026' ||
-            cleanOld === '123'));
+        (Boolean(currentUser.passwordHash) && cleanOld === currentUser.passwordHash) ||
+        (Boolean(currentUser.plainPassword) && cleanOld === currentUser.plainPassword);
 
       if (!isOldValid) {
         return { success: false, message: 'Mật khẩu hiện tại không đúng. Vui lòng kiểm tra lại!' };
@@ -4544,7 +4291,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let updatedCount = 0;
         setUsers((prev) =>
           prev.map((u) => {
-            if (u.role === 'ADMIN' || u.email?.toLowerCase() === 'ducminh1973@gmail.com') {
+            if (u.role === 'ADMIN') {
               return u;
             }
             updatedCount++;
@@ -4574,7 +4321,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let updatedCount = 0;
     setUsers((prev) =>
       prev.map((u) => {
-        if (u.role === 'ADMIN' || u.email?.toLowerCase() === 'ducminh1973@gmail.com') {
+        if (u.role === 'ADMIN') {
           return u;
         }
         updatedCount++;
@@ -5169,8 +4916,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       schoolYearId: targetYear.id,
       grade: config.targetGrade,
       className: config.targetClassName,
-      homeroomTeacherId: currentUser?.id || 'user-gvcn-1',
-      homeroomTeacherName: currentUser?.name || 'Lê Đức Minh',
+      homeroomTeacherId: currentUser?.id || '',
+      homeroomTeacherName: currentUser?.name || 'Chưa phân công',
       roomNumber: config.targetRoomNumber,
       studyShift: config.studyShift,
       studentCount: promotedStudentsList.length,

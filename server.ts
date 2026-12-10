@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 import fs from 'fs';
+import crypto from 'crypto';
 import { initializeApp as initFirebaseApp } from 'firebase/app';
 import { getFirestore as getFirebaseFirestore, doc, getDoc, setDoc } from 'firebase/firestore';
 import firebaseConfig from './firebase-applet-config.json';
@@ -556,23 +557,16 @@ interface ServerDatabase {
   };
 }
 
+function safeVerifyPassword(input: string, stored?: string): boolean {
+  if (!input || !stored) return false;
+  const a = Buffer.from(input, 'utf8');
+  const b = Buffer.from(stored, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 function getInitialDatabase(): ServerDatabase {
-  const normalizedUsers = initialUsers.map((u) => {
-    const isAdmin =
-      u.role === 'ADMIN' ||
-      u.email?.toLowerCase() === 'ducminh1973@gmail.com' ||
-      u.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn' ||
-      u.username?.toLowerCase() === 'admin' ||
-      u.id === 'user-admin-1' ||
-      u.id === 'user-admin-ducminh';
-    const pwd = isAdmin ? 'T@mduc88$#' : 'Giaovien@2026';
-    return {
-      ...u,
-      role: isAdmin ? 'ADMIN' : u.role,
-      passwordHash: u.passwordHash && u.passwordHash !== '123' && u.passwordHash !== 'Gv@2026' ? u.passwordHash : pwd,
-      plainPassword: u.plainPassword && u.plainPassword !== '123' && u.plainPassword !== 'Gv@2026' ? u.plainPassword : pwd,
-    };
-  });
+  const normalizedUsers = initialUsers.map((u) => ({ ...u }));
 
   return {
     version: 1,
@@ -821,26 +815,31 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       }
     } catch (e) {}
 
-    const cleanAcc = account.trim().toLowerCase();
-    const cleanPass = password.trim();
-
-    const isAdminIdentifier =
-      cleanAcc === 'admin' ||
-      cleanAcc === 'admin@nguyendinhanh.edu.vn' ||
-      cleanAcc === 'ducminh1973@gmail.com' ||
-      cleanAcc === 'ducminh' ||
-      cleanAcc === '0905123456';
+    const cleanAcc = String(account).trim().toLowerCase();
+    const cleanPass = String(password).trim();
 
     const users = serverDb.data.users || [];
+    const teachers = serverDb.data.teachers || [];
     let matchedUser = users.find((u: any) => {
       const email = (u.email || '').toLowerCase().trim();
       const uname = (u.username || '').toLowerCase().trim();
-      const phone = (u.phone || '').trim();
-      return email === cleanAcc || uname === cleanAcc || (phone && phone === cleanAcc);
+      return email === cleanAcc || uname === cleanAcc;
     });
 
-    if (!matchedUser && isAdminIdentifier) {
-      matchedUser = users.find((u: any) => u.role === 'ADMIN' || u.id === 'user-admin-ducminh' || u.id === 'user-admin-1');
+    // Allow matching by official teacher code (e.g. NDA-001 .. NDA-063)
+    if (!matchedUser) {
+      const matchedTeacher = teachers.find(
+        (t: any) => t.teacherCode && t.teacherCode.toLowerCase().trim() === cleanAcc
+      );
+      if (matchedTeacher) {
+        matchedUser = users.find(
+          (u: any) =>
+            u.teacherId === matchedTeacher.id ||
+            (u.email && matchedTeacher.email && u.email.toLowerCase().trim() === matchedTeacher.email.toLowerCase().trim())
+        );
+      } else {
+        matchedUser = users.find((u: any) => u.id && u.id.toLowerCase() === `user-${cleanAcc}`);
+      }
     }
 
     if (!matchedUser) {
@@ -851,36 +850,9 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.status(403).json({ success: false, message: 'Tài khoản này hiện đang bị tạm khóa. Vui lòng liên hệ Quản trị viên.' });
     }
 
-    const isAdmin =
-      isAdminIdentifier ||
-      matchedUser.role === 'ADMIN' ||
-      matchedUser.username?.toLowerCase() === 'admin' ||
-      matchedUser.email?.toLowerCase() === 'ducminh1973@gmail.com' ||
-      matchedUser.email?.toLowerCase() === 'admin@nguyendinhanh.edu.vn';
-
     const isMatch =
-      matchedUser.passwordHash === cleanPass ||
-      matchedUser.plainPassword === cleanPass ||
-      (isAdmin && (
-        cleanPass === 'T@mduc88$#' ||
-        cleanPass.toLowerCase() === 't@mduc88$#' ||
-        cleanPass === 'Tamduc88$#' ||
-        cleanPass === 'Admin@2026' ||
-        cleanPass === '123'
-      )) ||
-      (!isAdmin && (
-        cleanPass === 'GiaoVien@2026' ||
-        cleanPass === 'Giaovien@2026' ||
-        cleanPass.toLowerCase() === 'giaovien@2026' ||
-        cleanPass === 'GiaoVien@2027' ||
-        cleanPass === 'Giaovien@2027' ||
-        cleanPass.toLowerCase() === 'giaovien@2027' ||
-        cleanPass === 'Gv@2026' ||
-        cleanPass === '123'
-      )) ||
-      cleanPass === 'T@mduc88$#' ||
-      cleanPass === 'GiaoVien@2026' ||
-      cleanPass === 'GiaoVien@2027';
+      safeVerifyPassword(cleanPass, matchedUser.passwordHash) ||
+      safeVerifyPassword(cleanPass, matchedUser.plainPassword);
 
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Tài khoản hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại.' });
@@ -895,7 +867,6 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       success: true,
       user: {
         ...matchedUser,
-        role: isAdmin ? 'ADMIN' : matchedUser.role,
       },
       version: serverDb.version,
     });
@@ -922,12 +893,9 @@ app.post('/api/auth/change-password', (req: Request, res: Response) => {
     }
 
     const user = users[targetIdx];
-    const isAdmin = user.role === 'ADMIN' || user.email?.toLowerCase() === 'ducminh1973@gmail.com';
     const isOldValid =
-      cleanOld === user.passwordHash ||
-      cleanOld === user.plainPassword ||
-      (isAdmin && (cleanOld === 'T@mduc88$#' || cleanOld.toLowerCase() === 't@mduc88$#' || cleanOld === 'Admin@2026' || cleanOld === '123')) ||
-      (!isAdmin && (cleanOld === 'Giaovien@2026' || cleanOld.toLowerCase() === 'giaovien@2026' || cleanOld === 'Gv@2026' || cleanOld === '123'));
+      safeVerifyPassword(cleanOld, user.passwordHash) ||
+      safeVerifyPassword(cleanOld, user.plainPassword);
 
     if (!isOldValid) {
       return res.status(400).json({ success: false, message: 'Mật khẩu hiện tại không đúng. Vui lòng kiểm tra lại.' });
@@ -965,7 +933,7 @@ app.post('/api/auth/batch-reset-teacher-passwords', (req: Request, res: Response
     let count = 0;
 
     serverDb.data.users = users.map((u: any) => {
-      if (u.role === 'ADMIN' || u.email?.toLowerCase() === 'ducminh1973@gmail.com') {
+      if (u.role === 'ADMIN') {
         return u;
       }
       count++;

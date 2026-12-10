@@ -43,7 +43,7 @@ export const UserGuideMasterView: React.FC = () => {
       summary: 'Truy cập hệ thống Sổ chủ nhiệm điện tử và xác thực phân quyền.',
       steps: [
         'Truy cập hệ thống bằng địa chỉ email chính thức của cán bộ, giáo viên đã được phân quyền.',
-        'Mật khẩu ban đầu: Toàn bộ Giáo viên và Ban Giám Hiệu là `Giaovien@2026`, Quản trị viên hệ thống là `T@mduc88$#`.',
+        'Sử dụng mật khẩu ban đầu do Quản trị viên nhà trường cấp phát và đổi mật khẩu cá nhân sau lần đăng nhập đầu tiên.',
         'Sau khi đăng nhập thành công, hệ thống tự động tải quyền hạn tương ứng theo vai trò (ADMIN, BGH, GVCN, GIÁO VIÊN).',
       ],
       tips: [

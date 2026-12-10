@@ -22,8 +22,10 @@ import { AiAssistantMasterView } from './components/ai-assistant/AiAssistantMast
 import { UserGuideMasterView } from './components/guide/UserGuideMasterView';
 import { SystemTestingChecklistView } from './components/testing/SystemTestingChecklistView';
 import { Stage1SettingsView } from './components/settings/Stage1SettingsView';
+import { ClassPromotionMasterView } from './components/promotion/ClassPromotionMasterView';
 import { InDevelopmentView } from './components/common/InDevelopmentView';
 import { RoleBanner } from './components/common/RoleBanner';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 const MainContent: React.FC = () => {
   const { activeMenu, currentUser } = useApp();
@@ -33,6 +35,9 @@ const MainContent: React.FC = () => {
       {/* Implemented across Stage 1 - Stage 10 */}
       {activeMenu === 'dashboard' && <Stage1Dashboard />}
       {activeMenu === 'class-info' && <ClassInfoHubView />}
+      {activeMenu === 'promotion' && (
+        currentUser?.role === 'ADMIN' ? <ClassPromotionMasterView /> : <Stage1Dashboard />
+      )}
       {activeMenu === 'accounts' && (
         currentUser?.role === 'ADMIN' ? (
           <div className="space-y-6">
@@ -83,8 +88,10 @@ const AppContent: React.FC = () => {
 
 export default function App() {
   return (
-    <AppProvider>
-      <AppContent />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <AppContent />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

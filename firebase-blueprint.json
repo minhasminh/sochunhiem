@@ -1,8 +1,115 @@
 {
   "entities": {
-    "SystemDatabase": {
-      "title": "SystemDatabase",
-      "description": "Cơ sở dữ liệu trung tâm đồng bộ thời gian thực cho Sổ Chủ Nhiệm Điện Tử",
+    "DatabaseMeta": {
+      "title": "DatabaseMeta",
+      "description": "Manifest phiên bản và chỉ mục đồng bộ thời gian thực của hệ thống Sổ Chủ Nhiệm Điện Tử",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Phiên bản cấu trúc lưu trữ (v2 = lưu theo phân vùng module & chunk học sinh)"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Số phiên bản tăng dần toàn hệ thống"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Thời gian cập nhật gần nhất dạng ISO-8601"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Email hoặc tên tài khoản thực hiện đồng bộ gần nhất"
+        },
+        "studentChunkCount": {
+          "type": "integer",
+          "description": "Tổng số phân mảnh (chunks) đang lưu danh sách học sinh"
+        },
+        "totalStudents": {
+          "type": "integer",
+          "description": "Tổng số học sinh hiện lưu trữ trên Cloud Firestore"
+        },
+        "totalClasses": {
+          "type": "integer",
+          "description": "Tổng số lớp học hiện lưu trữ trên Cloud Firestore"
+        },
+        "moduleVersions": {
+          "type": "object",
+          "description": "Bản đồ phiên bản từng module để đồng bộ chọn lọc (delta sync)"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "version",
+        "updatedAt",
+        "studentChunkCount",
+        "moduleVersions"
+      ]
+    },
+    "SchoolModule": {
+      "title": "SchoolModule",
+      "description": "Tài liệu phân vùng lưu trữ dữ liệu theo từng nghiệp vụ chuyên biệt của nhà trường",
+      "type": "object",
+      "properties": {
+        "moduleKey": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^(core|classes|staff|users|organization|plans|attendance|academic|conduct|activities|reports|audit)$",
+          "description": "Khóa định danh phân vùng nghiệp vụ"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Phiên bản cập nhật của riêng module này"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Thời gian ghi nhận cập nhật dạng ISO-8601"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Dữ liệu nghiệp vụ đã làm sạch của module"
+        }
+      },
+      "required": ["moduleKey", "version", "updatedAt", "payload"]
+    },
+    "StudentChunk": {
+      "title": "StudentChunk",
+      "description": "Phân mảnh danh sách học sinh (tối đa 150 học sinh/tài liệu để đảm bảo luôn dưới giới hạn 1 MiB của Firestore)",
+      "type": "object",
+      "properties": {
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Chỉ số phân mảnh bắt đầu từ 0"
+        },
+        "version": {
+          "type": "integer",
+          "description": "Phiên bản đồng bộ"
+        },
+        "count": {
+          "type": "integer",
+          "description": "Số lượng hồ sơ học sinh trong phân mảnh này"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Thời gian cập nhật gần nhất dạng ISO-8601"
+        },
+        "items": {
+          "type": "array",
+          "description": "Mảng hồ sơ học sinh trong phân mảnh (tối đa 150 bản ghi)"
+        }
+      },
+      "required": ["chunkIndex", "version", "count", "updatedAt", "items"]
+    },
+    "LegacySystemDatabase": {
+      "title": "LegacySystemDatabase",
+      "description": "Tài liệu CSDL nguyên khối phiên bản cũ (chỉ dùng để tự động di trú dữ liệu sang kiến trúc phân vùng v2)",
       "type": "object",
       "properties": {
         "version": {
@@ -11,24 +118,33 @@
         },
         "updatedAt": {
           "type": "string",
+          "maxLength": 64,
           "description": "Thời gian cập nhật ISO string"
         },
         "data": {
           "type": "object",
-          "description": "Toàn bộ dữ liệu trường học, lớp học, học sinh, giáo viên"
+          "description": "Toàn bộ dữ liệu trường học phiên bản v1"
         }
       },
       "required": ["version", "updatedAt", "data"]
     }
   },
   "firestore": {
-    "/system/{documentId}": {
-      "schema": "SystemDatabase",
-      "description": "Dữ liệu cấu hình và đồng bộ hệ thống"
+    "/school_database/meta": {
+      "schema": { "$ref": "#/entities/DatabaseMeta" },
+      "description": "Manifest phiên bản và chỉ mục đồng bộ thời gian thực (onSnapshot)"
     },
-    "/school_database/{documentId}": {
-      "schema": "SystemDatabase",
-      "description": "Bản ghi CSDL trường học đồng bộ đa thiết bị"
+    "/school_database/main": {
+      "schema": { "$ref": "#/entities/LegacySystemDatabase" },
+      "description": "CSDL phiên bản cũ phục vụ tương thích ngược và tự động chuyển đổi sang v2"
+    },
+    "/school_modules/{moduleId}": {
+      "schema": { "$ref": "#/entities/SchoolModule" },
+      "description": "12 phân vùng dữ liệu độc lập theo nghiệp vụ: core, classes, staff, users, organization, plans, attendance, academic, conduct, activities, reports, audit"
+    },
+    "/school_student_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/StudentChunk" },
+      "description": "Các phân mảnh danh sách học sinh (chunk_0, chunk_1, ...) chống vượt giới hạn 1 MiB của Firestore"
     }
   }
 }

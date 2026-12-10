@@ -46,6 +46,8 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
     currentClass,
     selectClass,
     classBookApprovals,
+    getClassDepartment,
+    canApproveClassBook,
     toggleApproveClassBook,
     currentSchoolYear,
     school,
@@ -75,10 +77,32 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
   const [gradeFilter, setGradeFilter] = useState<string>('all');
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
   const [approvalComment, setApprovalComment] = useState('');
+  const [approvalNotice, setApprovalNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const activeYearClasses = classes.filter((c) => c.schoolYearId === currentSchoolYear.id);
+
+  const currentApprovalPermission = currentClass
+    ? canApproveClassBook(currentClass.id)
+    : {
+        allowed: false,
+        reason: 'Chưa chọn lớp.',
+        classDepartment: '',
+        userDepartment: currentUser?.department || '',
+        isVicePrincipal: false,
+      };
+
+  const samplePerm = activeYearClasses[0]
+    ? canApproveClassBook(activeYearClasses[0].id)
+    : currentApprovalPermission;
+  const isVicePrincipal = Boolean(samplePerm.isVicePrincipal);
+  const vicePrincipalDepartment = samplePerm.userDepartment || '';
+
   const filteredClasses =
-    gradeFilter === 'all'
+    gradeFilter === 'my-department' && isVicePrincipal && vicePrincipalDepartment
+      ? activeYearClasses.filter(
+          (c) => getClassDepartment(c.id).toLowerCase() === vicePrincipalDepartment.toLowerCase()
+        )
+      : gradeFilter === 'all'
       ? activeYearClasses
       : activeYearClasses.filter((c) => c.grade === gradeFilter);
 
@@ -91,6 +115,12 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
 
   const currentClassApproval = classBookApprovals?.find((a) => a.classId === currentClass?.id);
   const isBghOrAdmin = currentUser?.role === 'BGH' || currentUser?.role === 'ADMIN';
+  const canApproveCurrentClass = currentApprovalPermission.allowed;
+  const approverRoleLabel = isVicePrincipal
+    ? `Phó Hiệu trưởng (${vicePrincipalDepartment || 'Chưa gắn tổ'})`
+    : currentUser?.role === 'BGH'
+    ? 'Hiệu trưởng nhà trường'
+    : 'Quản trị viên / BGH';
 
   const handlePrint = () => {
     window.print();
@@ -114,6 +144,16 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
   };
 
   const openApprovalModal = () => {
+    setApprovalNotice(null);
+    if (!canApproveCurrentClass) {
+      setApprovalNotice({
+        type: 'error',
+        text:
+          currentApprovalPermission.reason ||
+          'Bạn không có quyền ký duyệt sổ chủ nhiệm của tổ chuyên môn này.',
+      });
+      return;
+    }
     setApprovalComment(
       currentClassApproval?.reviewComment ||
         `Sổ chủ nhiệm lớp ${currentClass?.className} ghi chép đầy đủ 8 phần theo đúng quy định của Bộ GD&ĐT. Kế hoạch công tác bám sát thực tế, nề nếp lớp ổn định. Duyệt lưu chiểu.`
@@ -123,7 +163,11 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
 
   const handleConfirmApproval = () => {
     if (currentClass) {
-      toggleApproveClassBook(currentClass.id, approvalComment);
+      const res = toggleApproveClassBook(currentClass.id, approvalComment, true);
+      setApprovalNotice({
+        type: res.success ? 'success' : 'error',
+        text: res.message || (res.success ? 'Đã ký duyệt sổ thành công.' : 'Không thể ký duyệt sổ.'),
+      });
     }
     setApprovalModalOpen(false);
   };
@@ -158,14 +202,20 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="px-2.5 py-0.5 rounded-full bg-white/25 text-amber-50 text-[11px] font-black uppercase tracking-wider backdrop-blur-xs">
-                  {isBghOrAdmin ? '👑 BẢNG ĐIỀU KHIỂN HIỆU TRƯỞNG' : 'CHỌN LỚP XEM SỔ CHỦ NHIỆM'}
+                  {isVicePrincipal
+                    ? `PHÓ HIỆU TRƯỞNG • DUYỆT SỔ: ${vicePrincipalDepartment || 'CHƯA GÁN TỔ'}`
+                    : isBghOrAdmin
+                    ? 'BAN GIÁM HIỆU • GIÁM SÁT & KÝ DUYỆT SỔ'
+                    : 'CHỌN LỚP XEM SỔ CHỦ NHIỆM'}
                 </span>
                 <span className="text-amber-100 text-xs font-bold">
                   Niên khóa {currentSchoolYear.name} ({activeYearClasses.length} lớp học)
                 </span>
               </div>
               <h2 className="text-lg sm:text-xl font-black text-white tracking-tight mt-0.5">
-                {isBghOrAdmin
+                {isVicePrincipal
+                  ? `Ký duyệt Sổ Chủ Nhiệm thuộc ${vicePrincipalDepartment || 'tổ phụ trách'} (các tổ khác chỉ xem)`
+                  : isBghOrAdmin
                   ? 'Giám sát & Ký duyệt Sổ Chủ Nhiệm các lớp trong trường'
                   : `Đang xem Sổ Chủ Nhiệm: Lớp ${currentClass?.className}`}
               </h2>
@@ -201,12 +251,26 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
           </div>
         </div>
 
-        {/* Grade Filter Tabs */}
+        {/* Grade & Department Filter Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs font-bold custom-scrollbar">
           <span className="text-amber-100 text-[11px] shrink-0 mr-1 flex items-center gap-1">
-            <Filter className="w-3.5 h-3.5" /> Lọc khối:
+            <Filter className="w-3.5 h-3.5" /> Lọc:
           </span>
           {[
+            ...(isVicePrincipal && vicePrincipalDepartment
+              ? [
+                  {
+                    id: 'my-department',
+                    label: `Phạm vi duyệt: ${vicePrincipalDepartment} (${
+                      activeYearClasses.filter(
+                        (c) =>
+                          getClassDepartment(c.id).toLowerCase() ===
+                          vicePrincipalDepartment.toLowerCase()
+                      ).length
+                    })`,
+                  },
+                ]
+              : []),
             { id: 'all', label: `Tất cả (${activeYearClasses.length} lớp)` },
             ...(['1', '2', '3', '4', '5', '6', '7', '8', '9']
               .filter((gr) => activeYearClasses.some((c) => c.grade === gr))
@@ -235,15 +299,22 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             const isSelected = currentClass?.id === cls.id;
             const approval = classBookApprovals?.find((a) => a.classId === cls.id);
             const isApproved = approval?.isApproved;
+            const clsDept = getClassDepartment(cls.id);
+            const clsInScope = !isVicePrincipal || canApproveClassBook(cls.id).allowed;
 
             return (
               <button
                 key={cls.id}
-                onClick={() => selectClass(cls.id)}
+                onClick={() => {
+                  selectClass(cls.id);
+                  setApprovalNotice(null);
+                }}
                 className={`p-2.5 rounded-2xl text-left transition-all relative flex flex-col justify-between cursor-pointer border ${
                   isSelected
                     ? 'bg-white text-slate-900 shadow-xl border-white scale-102 ring-3 ring-amber-300'
-                    : 'bg-white/10 hover:bg-white/20 text-white border-white/15 hover:border-white/30'
+                    : clsInScope
+                    ? 'bg-white/15 hover:bg-white/25 text-white border-white/20 hover:border-white/40'
+                    : 'bg-black/15 hover:bg-black/25 text-white/75 border-white/10'
                 }`}
               >
                 <div>
@@ -258,7 +329,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                     {isApproved ? (
                       <span
                         className="w-4 h-4 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-xs"
-                        title="Hiệu trưởng đã phê duyệt"
+                        title={`Đã phê duyệt bởi ${approval.approvedBy}`}
                       >
                         <Check className="w-2.5 h-2.5 stroke-[3]" />
                       </span>
@@ -276,15 +347,26 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                   >
                     GV: {cls.homeroomTeacherName?.split(' ').pop() || 'GVCN'}
                   </div>
+                  {clsDept && (
+                    <div
+                      className={`text-[9px] truncate mt-0.5 ${
+                        isSelected ? 'text-slate-500' : 'text-amber-200/90'
+                      }`}
+                    >
+                      {clsDept}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-2 pt-1 border-t border-current/15 flex items-center justify-between text-[9px] font-mono">
                   <span>{cls.studentCount} HS</span>
-                  {isSelected && (
+                  {isSelected ? (
                     <span className="font-bold text-amber-800 uppercase tracking-tighter text-[8px]">
                       ● Đang mở
                     </span>
-                  )}
+                  ) : isVicePrincipal && !clsInScope ? (
+                    <span className="text-[8px] opacity-80">Chỉ xem</span>
+                  ) : null}
                 </div>
               </button>
             );
@@ -301,6 +383,11 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
             <span className="text-amber-100">
               GVCN: <strong>{currentClass?.homeroomTeacherName || 'Chưa phân công'}</strong>
             </span>
+            {currentApprovalPermission.classDepartment && (
+              <span className="text-amber-100">
+                • Tổ: <strong>{currentApprovalPermission.classDepartment}</strong>
+              </span>
+            )}
             <span className="text-amber-100">
               • Sĩ số: <strong>{currentClassStudents.length} học sinh</strong>
             </span>
@@ -310,28 +397,56 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
               </span>
             ) : (
               <span className="px-2 py-0.5 rounded-md bg-amber-300 text-amber-950 font-bold text-[10px] flex items-center gap-1">
-                <Clock className="w-3 h-3" /> CHỜ HIỆU TRƯỞNG KÝ DUYỆT
+                <Clock className="w-3 h-3" /> CHỜ BAN GIÁM HIỆU KÝ DUYỆT
               </span>
             )}
           </div>
 
-          {/* Action buttons for Principal */}
+          {/* Action buttons for Principal / Vice Principal (scoped by department) */}
           {isBghOrAdmin && (
             <div className="flex items-center gap-2">
-              <button
-                onClick={openApprovalModal}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-md ${
-                  currentClassApproval?.isApproved
-                    ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-950'
-                    : 'bg-white hover:bg-amber-50 text-amber-950 active:scale-95'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                {currentClassApproval?.isApproved ? 'Xem / Sửa ý kiến duyệt' : 'Ký duyệt Sổ lớp này'}
-              </button>
+              {canApproveCurrentClass ? (
+                <button
+                  onClick={openApprovalModal}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-md whitespace-nowrap ${
+                    currentClassApproval?.isApproved
+                      ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-950'
+                      : 'bg-white hover:bg-amber-50 text-amber-950 active:scale-95'
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                  {currentClassApproval?.isApproved ? 'Xem / Sửa ý kiến duyệt' : 'Ký duyệt Sổ lớp này'}
+                </button>
+              ) : (
+                <span
+                  className="px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-amber-100 text-[11px] font-semibold whitespace-nowrap"
+                  title={currentApprovalPermission.reason}
+                >
+                  Chỉ xem (Phạm vi duyệt: {vicePrincipalDepartment || 'Chưa gắn tổ'})
+                </span>
+              )}
             </div>
           )}
         </div>
+
+        {approvalNotice && (
+          <div
+            className={`rounded-xl px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2 ${
+              approvalNotice.type === 'success'
+                ? 'bg-emerald-500/20 border border-emerald-300/40 text-emerald-50'
+                : 'bg-rose-500/25 border border-rose-300/40 text-rose-50'
+            }`}
+          >
+            <span>{approvalNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setApprovalNotice(null)}
+              className="p-0.5 hover:bg-white/15 rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Top Banner & Control Bar (Screen Only) */}
@@ -1153,11 +1268,16 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                   <div className="text-[10px] font-black text-red-950 uppercase pt-1">
                     {currentClassApproval.approvedBy}
                   </div>
+                  {currentClassApproval.approvedRole && (
+                    <div className="text-[9px] font-semibold text-red-800">
+                      {currentClassApproval.approvedRole}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="h-24 flex flex-col items-center justify-center text-slate-400 italic text-[11px] border border-dashed border-slate-200 rounded-xl px-4">
-                  <span>(Chờ Hiệu trưởng kiểm tra & ký duyệt)</span>
-                  {isBghOrAdmin && (
+                  <span>(Chờ Ban Giám Hiệu kiểm tra & ký duyệt)</span>
+                  {canApproveCurrentClass && (
                     <button
                       onClick={openApprovalModal}
                       className="mt-1 text-amber-700 hover:text-amber-800 font-bold text-[10px] underline cursor-pointer print:hidden"
@@ -1212,7 +1332,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                     Phê duyệt Sổ Chủ Nhiệm Lớp {currentClass?.className}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Quyền hạn: Thầy Hiệu trưởng {currentUser?.name || 'Phan Đức Quý'}
+                    Quyền hạn: {approverRoleLabel} — {currentUser?.name}
                   </p>
                 </div>
               </div>
@@ -1229,6 +1349,12 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500">Lớp kiểm tra:</span>
                   <span className="font-bold text-slate-900 text-sm">Lớp {currentClass?.className}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500">Tổ chuyên môn:</span>
+                  <span className="font-bold text-slate-900">
+                    {currentApprovalPermission.classDepartment || 'Chưa xác định'}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500">Giáo viên chủ nhiệm:</span>
@@ -1253,7 +1379,7 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
               <div className="space-y-1.5">
                 <label className="font-bold text-slate-700 flex items-center gap-1.5">
                   <MessageSquare className="w-3.5 h-3.5 text-amber-600" />
-                  Ý kiến chỉ đạo & Nhận xét của Hiệu trưởng:
+                  Ý kiến chỉ đạo & Nhận xét của {isVicePrincipal ? 'Phó Hiệu trưởng' : 'Hiệu trưởng'}:
                 </label>
                 <textarea
                   rows={4}
@@ -1271,11 +1397,15 @@ export const HomeroomBookPrintView: React.FC<HomeroomBookPrintViewProps> = ({
                   type="button"
                   onClick={() => {
                     if (currentClass) {
-                      toggleApproveClassBook(currentClass.id, '');
+                      const res = toggleApproveClassBook(currentClass.id, '', false);
+                      setApprovalNotice({
+                        type: res.success ? 'success' : 'error',
+                        text: res.message || 'Đã hủy phê duyệt.',
+                      });
                     }
                     setApprovalModalOpen(false);
                   }}
-                  className="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl font-bold text-xs transition-colors"
+                  className="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl font-bold text-xs transition-colors cursor-pointer"
                 >
                   Hủy phê duyệt
                 </button>

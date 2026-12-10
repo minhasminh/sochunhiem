@@ -6,21 +6,18 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
-  ShieldCheck,
-  HelpCircle,
-  School,
-  CheckCircle2,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
 export const LoginView: React.FC = () => {
-  const { login } = useApp();
+  const { login, loginWithGoogle } = useApp();
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [showSupportInfo, setShowSupportInfo] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -29,7 +26,7 @@ export const LoginView: React.FC = () => {
 
     const cleanAcc = account.trim();
     if (!cleanAcc) {
-      setErrorMessage('Vui lòng nhập Email hoặc Tài khoản đăng nhập.');
+      setErrorMessage('Vui lòng nhập email hoặc tên đăng nhập.');
       return;
     }
     if (!password) {
@@ -38,7 +35,6 @@ export const LoginView: React.FC = () => {
     }
 
     setIsLoading(true);
-
     try {
       const res = await login(cleanAcc, password, rememberMe);
       setIsLoading(false);
@@ -51,167 +47,198 @@ export const LoginView: React.FC = () => {
     }
   };
 
+  const handleGoogleLogin = async () => {
+    setErrorMessage(null);
+    setIsGoogleLoading(true);
+    try {
+      const res = await loginWithGoogle(rememberMe);
+      setIsGoogleLoading(false);
+      if (!res.success) {
+        setErrorMessage(res.message || 'Đăng nhập bằng Gmail thất bại.');
+      }
+    } catch (e: any) {
+      setIsGoogleLoading(false);
+      setErrorMessage(e?.message || 'Lỗi kết nối khi đăng nhập bằng Gmail.');
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-sky-950 to-indigo-950 flex items-center justify-center p-4 sm:p-6 relative overflow-hidden font-sans">
-      {/* Decorative background ambient glows */}
-      <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-sky-500/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-
-      <div className="max-w-md w-full bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-6 sm:p-8 space-y-6 relative z-10">
-        {/* Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-sky-600 to-indigo-700 flex items-center justify-center text-white shadow-lg shadow-sky-600/30 mx-auto">
-            <BookOpen className="w-7 h-7" />
-          </div>
-          <div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-sky-100 text-sky-800 border border-sky-200">
-              <School className="w-3 h-3" />
-              <span>Cổng Thông Tin Giáo Dục</span>
-            </span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight uppercase">
-            SỔ CHỦ NHIỆM ĐIỆN TỬ
-          </h1>
-          <p className="text-xs text-slate-500 max-w-xs mx-auto">
-            Trường TH&THCS Nguyễn Đình Anh • Vận hành năm học 2026–2027
-          </p>
-        </div>
-
-        {/* Official Security Portal Notice */}
-        <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center gap-3 text-xs text-slate-700 shadow-2xs">
-          <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="font-bold text-[11px] uppercase tracking-wide text-slate-800">
-              Vận hành chính thức
+    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4 sm:p-6 font-sans text-slate-900">
+      <div className="w-full max-w-[420px] space-y-6">
+        {/* Main Login Card */}
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-6 sm:p-8 space-y-6">
+          {/* Clean Brand Header */}
+          <div className="text-center space-y-2.5">
+            <div className="w-11 h-11 rounded-xl bg-sky-700 text-white flex items-center justify-center mx-auto">
+              <BookOpen className="w-5 h-5" />
             </div>
-            <div className="text-[11px] text-slate-500 truncate">
-              Bảo mật tài khoản cá nhân cán bộ & giáo viên
-            </div>
-          </div>
-          <div className="flex items-center gap-1 text-[11px] text-emerald-700 font-semibold shrink-0">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>Kích hoạt</span>
-          </div>
-        </div>
-
-        {/* Error Alert */}
-        {errorMessage && (
-          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-800 flex items-start gap-2.5 animate-shake">
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-            <span className="leading-relaxed">{errorMessage}</span>
-          </div>
-        )}
-
-        {/* Login Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Email hoặc Tên đăng nhập
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                required
-                autoComplete="username"
-                placeholder="Nhập email hoặc tên tài khoản được cấp..."
-                value={account}
-                onChange={(e) => setAccount(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 focus:outline-hidden transition-all"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Mật khẩu
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                autoComplete="current-password"
-                placeholder="Nhập mật khẩu..."
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 focus:outline-hidden transition-all"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="p-1.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-hidden cursor-pointer"
-                title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Remember Me & Help link */}
-          <div className="flex items-center justify-between text-xs pt-1">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="w-4 h-4 text-sky-600 rounded-md border-slate-300 focus:ring-sky-500 cursor-pointer"
-              />
-              <span className="text-slate-600 font-medium">Ghi nhớ đăng nhập</span>
-            </label>
-            <button
-              type="button"
-              onClick={() => setShowSupportInfo(!showSupportInfo)}
-              className="text-slate-500 hover:text-sky-700 hover:underline flex items-center gap-1 cursor-pointer font-medium"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>Hỗ trợ kỹ thuật</span>
-            </button>
-          </div>
-
-          {/* Support guidance modal/box */}
-          {showSupportInfo && (
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 space-y-2 animate-fade-in">
-              <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                <School className="w-4 h-4 text-sky-600" />
-                <span>Hỗ trợ kỹ thuật & Cấp tài khoản:</span>
-              </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Hệ thống dành riêng cho Cán bộ quản lý, Giáo viên chủ nhiệm và Giáo viên bộ môn Trường TH&THCS Nguyễn Đình Anh.
+            <div className="space-y-1">
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight text-balance">
+                Sổ Chủ Nhiệm Điện Tử
+              </h1>
+              <p className="text-xs text-slate-500">
+                Trường TH&amp;THCS Nguyễn Đình Anh <span aria-hidden="true">·</span> Năm học 2026–2027
               </p>
-              <div className="p-2.5 bg-white rounded-lg border border-slate-200 text-[11px] text-slate-600 space-y-1">
-                <div>• Quý Thầy/Cô sử dụng Email đã được kích hoạt trên hệ thống để đăng nhập.</div>
-                <div>• Trường hợp quên mật khẩu hoặc cần mở khóa tài khoản, vui lòng liên hệ Ban Giám Hiệu hoặc Quản trị mạng nhà trường để được hỗ trợ xác minh và đặt lại mật khẩu an toàn.</div>
-              </div>
+            </div>
+          </div>
+
+          {/* Error Alert */}
+          {errorMessage && (
+            <div
+              role="alert"
+              className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{errorMessage}</span>
             </div>
           )}
 
-          {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full py-2.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-sky-600/25 transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-          >
-            {isLoading ? (
-              <span className="inline-block animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
-            ) : null}
-            <span>Đăng nhập hệ thống</span>
-          </button>
-        </form>
+          {/* Login Form */}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="login-account"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Email hoặc tên đăng nhập
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  id="login-account"
+                  type="text"
+                  required
+                  autoComplete="username"
+                  placeholder="ten@gmail.com"
+                  value={account}
+                  onChange={(e) => setAccount(e.target.value)}
+                  className="w-full h-11 pl-10 pr-3.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 focus:outline-hidden transition-colors"
+                />
+              </div>
+            </div>
 
-        {/* Footer info & Server Sync Indicator */}
-        <div className="pt-4 border-t border-slate-100 text-center text-[11px] text-slate-400 space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 text-emerald-600 font-semibold bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Máy chủ trực tuyến • Đồng bộ đa thiết bị tự động</span>
-          </div>
-          <div className="font-semibold text-slate-500">Trường TH&THCS Nguyễn Đình Anh</div>
-          <div>Cơ sở dữ liệu Vận hành chính thức • Phiên bản 1.0</div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="login-password"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Mật khẩu
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  placeholder="Nhập mật khẩu"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full h-11 pl-10 pr-10 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:ring-2 focus:ring-sky-600/15 focus:outline-hidden transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="p-2 absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sky-600 rounded-lg cursor-pointer"
+                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {/* Utility Row */}
+            <div className="flex items-center justify-between text-xs pt-0.5">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 text-sky-700 rounded-sm border-slate-300 focus:ring-sky-600 cursor-pointer"
+                />
+                <span className="text-slate-600">Ghi nhớ đăng nhập</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setShowSupportInfo((v) => !v)}
+                className="text-slate-500 hover:text-sky-700 hover:underline cursor-pointer font-medium whitespace-nowrap shrink-0"
+              >
+                Quên mật khẩu?
+              </button>
+            </div>
+
+            {showSupportInfo && (
+              <div className="pt-3 border-t border-slate-100 text-xs text-slate-600 leading-relaxed space-y-1">
+                <p>
+                  Thầy/Cô có thể dùng nút <strong>Đăng nhập bằng Gmail</strong> với đúng email đã đăng ký, hoặc liên hệ Ban Giám Hiệu / Quản trị viên nhà trường để đặt lại mật khẩu.
+                </p>
+              </div>
+            )}
+
+            {/* Primary Submit */}
+            <button
+              type="submit"
+              disabled={isLoading || isGoogleLoading}
+              className="w-full h-11 px-4 bg-sky-700 hover:bg-sky-800 active:bg-sky-900 text-white rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              {isLoading && (
+                <span className="inline-block animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
+              )}
+              <span>{isLoading ? 'Đang đăng nhập...' : 'Đăng nhập'}</span>
+            </button>
+
+            {/* Clean Divider */}
+            <div className="relative py-1">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-slate-200" />
+              </div>
+              <div className="relative flex justify-center text-xs">
+                <span className="px-3 bg-white text-slate-400">hoặc</span>
+              </div>
+            </div>
+
+            {/* Google / Gmail Sign-In */}
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={isLoading || isGoogleLoading}
+              className="w-full h-11 px-4 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2.5 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              {isGoogleLoading ? (
+                <span className="inline-block animate-spin w-4 h-4 border-2 border-sky-700 border-t-transparent rounded-full" />
+              ) : (
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                  />
+                </svg>
+              )}
+              <span>{isGoogleLoading ? 'Đang xác thực...' : 'Đăng nhập bằng Gmail'}</span>
+            </button>
+          </form>
         </div>
+
+        {/* Quiet Footer */}
+        <p className="text-center text-xs text-slate-400">
+          Trường TH&amp;THCS Nguyễn Đình Anh
+        </p>
       </div>
     </div>
   );
 };
+
 export default LoginView;

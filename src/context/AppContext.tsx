@@ -1,6 +1,18 @@
 import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
-import { db, handleFirestoreError, OperationType, testConnection } from '../firebase';
-import { doc, onSnapshot, setDoc, getDoc } from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError, OperationType, testConnection } from '../firebase';
+import { signInWithPopup, signOut } from 'firebase/auth';
+import { doc, onSnapshot, getDoc } from 'firebase/firestore';
+import {
+  SchoolDatabaseMeta,
+  SchoolDatabasePayload,
+  TrackedSectionKey,
+  ModuleStorageStat,
+  loadSchoolDatabaseFromFirestore,
+  loadChangedModulesFromFirestore,
+  saveSchoolDatabaseToFirestore,
+  computeSectionHashes,
+  computeFirestoreStorageStats,
+} from '../services/firestoreStorage';
 import {
   initialAttendanceRecords,
   initialAuditLogs,
@@ -100,21 +112,28 @@ import {
   BackupMetadata,
   SystemBackupPayload,
   ClassPromotionConfig,
+  BulkPromotionConfig,
+  PromotionExecutionResult,
+  StudentPromotionAction,
   AiDraftContent,
   OrphanCheckResult,
 } from '../types';
 
 interface AppContextType {
-  // Cloud & Multi-Device Sync State
+  // Cloud & Multi-Device Sync State (Cloud Firestore Modular v2)
   syncStatus: 'synced' | 'syncing' | 'offline' | 'error';
   lastSyncedTime: string;
+  cloudMeta: SchoolDatabaseMeta | null;
+  firestoreStorageStats: ModuleStorageStat[];
   forceSyncWithServer: (activeUserOverride?: User) => Promise<void>;
+  syncAllToFirestore: () => Promise<{ success: boolean; message: string; version?: number }>;
 
   // Auth state & User Account Management (Admin cấp tài khoản & mật khẩu)
   isAuthenticated: boolean;
   currentUser: User | null;
   users: User[];
   login: (account: string, pass: string, remember: boolean) => Promise<{ success: boolean; message?: string }>;
+  loginWithGoogle: (remember?: boolean) => Promise<{ success: boolean; message?: string }>;
   logout: () => void;
   addUserAccount: (data: {
     name: string;
@@ -188,7 +207,19 @@ interface AppContextType {
   deleteDemoData: () => void;
   restoreDemoData: () => void;
   classBookApprovals: ClassBookApproval[];
-  toggleApproveClassBook: (classId: string, comment?: string) => void;
+  getClassDepartment: (classId: string) => string;
+  canApproveClassBook: (classId: string) => {
+    allowed: boolean;
+    reason?: string;
+    classDepartment?: string;
+    userDepartment?: string;
+    isVicePrincipal?: boolean;
+  };
+  toggleApproveClassBook: (
+    classId: string,
+    comment?: string,
+    forceApproved?: boolean
+  ) => { success: boolean; message?: string };
   assignHomeroomTeacher: (classId: string, teacherId: string | '') => { success: boolean; message: string };
   batchAssignHomeroom: (assignments: Array<{ classId: string; teacherId: string }>) => { success: boolean; updatedCount: number; message: string };
   syncHomeroomAssignments: () => HomeroomSyncResult;
@@ -394,8 +425,9 @@ interface AppContextType {
   restoreBackup: (payload: SystemBackupPayload) => { success: boolean; message: string };
   exportFullJson: () => void;
 
-  // Stage 10: Chuyển lớp / Lên lớp sang năm học mới (Mục 8)
-  promoteClassToNewYear: (config: ClassPromotionConfig) => { success: boolean; message: string; targetClassId?: string };
+  // Stage 10: Chuyển lớp / Lên lớp sang năm học mới (Mục 8 - Chỉ dành cho Quản trị viên)
+  promoteClassToNewYear: (config: ClassPromotionConfig) => PromotionExecutionResult;
+  promoteSchoolToNewYear: (config: BulkPromotionConfig) => PromotionExecutionResult;
 
   // Stage 10: Trợ lý AI GVCN (Bản nháp & Áp dụng) (Mục 1 & 3)
   aiDrafts: AiDraftContent[];
@@ -478,10 +510,13 @@ const LEGACY_TEST_USER_IDS = new Set([
 ]);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Cloud & Multi-Device Synchronization State
+  // Cloud & Multi-Device Synchronization State (Cloud Firestore Modular v2)
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline' | 'error'>('synced');
   const [lastSyncedTime, setLastSyncedTime] = useState<string>('Khởi tạo');
+  const [cloudMeta, setCloudMeta] = useState<SchoolDatabaseMeta | null>(null);
   const serverVersionRef = React.useRef<number>(1);
+  const cloudMetaRef = React.useRef<SchoolDatabaseMeta | null>(null);
+  const moduleHashesRef = React.useRef<Partial<Record<TrackedSectionKey, string>>>({});
   const isSyncingFromServerRef = React.useRef<boolean>(false);
   const isInitialLoadDoneRef = React.useRef<boolean>(false);
   const lastServerDataHashRef = React.useRef<string>('');
@@ -1031,127 +1066,283 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const buildCurrentDatabasePayload = (): SchoolDatabasePayload => ({
+    school,
+    schoolYears,
+    classes,
+    students,
+    subjectTeachers,
+    teachers,
+    departments,
+    users,
+    seats,
+    classroomConfig,
+    classOfficers,
+    parentRepresentatives,
+    yearlyPlan,
+    monthlyPlans,
+    scheduleWorkItems,
+    attendanceRecords,
+    academicScores,
+    subjectTrackings,
+    conductRecords,
+    violationRecords,
+    weeklyConductLogs,
+    studentProgressEntries,
+    studentSupportTags,
+    classActivities,
+    competitionClassConfig,
+    groupCompetitionRecords,
+    awardRecords,
+    talentProfiles,
+    termLocks,
+    semesterSummaryReports,
+    yearEndSummaryReport,
+    studentSemesterComments,
+    classBookApprovals,
+    auditLogs,
+    settings,
+  });
+
+  const firestoreStorageStats = useMemo(
+    () => computeFirestoreStorageStats(buildCurrentDatabasePayload(), cloudMeta),
+    [
+      school,
+      schoolYears,
+      classes,
+      students,
+      subjectTeachers,
+      teachers,
+      departments,
+      users,
+      seats,
+      classroomConfig,
+      classOfficers,
+      parentRepresentatives,
+      yearlyPlan,
+      monthlyPlans,
+      scheduleWorkItems,
+      attendanceRecords,
+      academicScores,
+      subjectTrackings,
+      conductRecords,
+      violationRecords,
+      weeklyConductLogs,
+      studentProgressEntries,
+      studentSupportTags,
+      classActivities,
+      competitionClassConfig,
+      groupCompetitionRecords,
+      awardRecords,
+      talentProfiles,
+      termLocks,
+      semesterSummaryReports,
+      yearEndSummaryReport,
+      studentSemesterComments,
+      classBookApprovals,
+      auditLogs,
+      settings,
+      cloudMeta,
+    ]
+  );
+
   const forceSyncWithServer = async (activeUserOverride?: User) => {
     try {
       setSyncStatus('syncing');
-      // 1. Fetch latest server database
-      const res = await fetch('/api/database');
-      if (res.ok) {
-        const result = await res.json();
-        if (result.success && result.data) {
-          applyServerData(result.data, result.version, activeUserOverride);
+      // 1. Primary source of truth: Cloud Firestore (Modular v2 with auto v1 migration)
+      try {
+        const loaded = await loadSchoolDatabaseFromFirestore(db);
+        if (loaded && loaded.data) {
+          cloudMetaRef.current = loaded.meta;
+          setCloudMeta(loaded.meta);
+          moduleHashesRef.current = loaded.moduleHashes;
+          applyServerData(loaded.data, loaded.version, activeUserOverride);
           setSyncStatus('synced');
           setLastSyncedTime(new Date().toLocaleTimeString('vi-VN'));
           return;
         }
+      } catch (fsErr) {
+        console.warn('[Firestore] Tải trực tiếp không khả dụng, thử fallback API:', fsErr);
       }
-      // 2. Direct Firestore fallback
+
+      // 2. Fallback Express API if client cannot reach Firestore directly
       try {
-        const snap = await getDoc(doc(db, 'school_database', 'main'));
-        if (snap.exists()) {
-          const cloudDb = snap.data();
-          if (cloudDb && cloudDb.data) {
-            applyServerData(cloudDb.data, cloudDb.version, activeUserOverride);
+        const res = await fetch('/api/database', { credentials: 'include' });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const result = await res.json();
+          if (result.success && result.data) {
+            moduleHashesRef.current = computeSectionHashes(result.data);
+            applyServerData(result.data, result.version, activeUserOverride);
             setSyncStatus('synced');
             setLastSyncedTime(new Date().toLocaleTimeString('vi-VN'));
+            return;
           }
         }
-      } catch (e) {
-        console.warn('Firestore direct fetch fallback:', e);
+      } catch (apiErr) {
+        console.warn('[API] Fallback /api/database không khả dụng:', apiErr);
       }
-    } catch (e) {
+
+      setSyncStatus('offline');
+    } catch {
       setSyncStatus('offline');
     }
   };
 
-  // 1. Khởi động ứng dụng: Kết nối Cloud Firestore thời gian thực & Đồng bộ tức thì đa máy tính
+  const syncAllToFirestore = async (): Promise<{ success: boolean; message: string; version?: number }> => {
+    try {
+      setSyncStatus('syncing');
+      const payload = buildCurrentDatabasePayload();
+      const result = await saveSchoolDatabaseToFirestore(db, payload, {
+        baseVersion: serverVersionRef.current,
+        updatedBy: currentUserRef.current?.email || currentUserRef.current?.name || 'admin',
+        previousMeta: cloudMetaRef.current,
+        forceAll: true,
+      });
+      serverVersionRef.current = result.version;
+      cloudMetaRef.current = result.meta;
+      setCloudMeta(result.meta);
+      moduleHashesRef.current = result.moduleHashes;
+      try {
+        lastServerDataHashRef.current = JSON.stringify(payload);
+      } catch {}
+      setSyncStatus('synced');
+      setLastSyncedTime(new Date().toLocaleTimeString('vi-VN'));
+      return {
+        success: true,
+        version: result.version,
+        message: `Đã lưu toàn bộ ${result.writtenSections.length} phân vùng dữ liệu (${result.meta.totalStudents} HS, ${result.meta.totalClasses} lớp) lên Cloud Firestore (v${result.version}).`,
+      };
+    } catch (err: any) {
+      setSyncStatus('error');
+      const errMsg = err?.message || 'Không thể ghi dữ liệu lên Cloud Firestore.';
+      console.error('[Firestore] Lỗi đồng bộ toàn bộ:', errMsg);
+      return {
+        success: false,
+        message: `Lỗi lưu lên Cloud Firestore: ${errMsg}`,
+      };
+    }
+  };
+
+  // 1. Khởi động ứng dụng: Tải CSDL từ Cloud Firestore (v2) & lắng nghe thay đổi thời gian thực qua manifest meta
   useEffect(() => {
     let active = true;
 
-    // Test connectivity
     testConnection().catch(() => {});
 
-    // Attach real-time Firestore listener (changes on any computer instantly update here)
-    const unsubscribe = onSnapshot(
-      doc(db, 'school_database', 'main'),
-      (snap) => {
-        if (!active) return;
-        if (snap.exists()) {
-          const cloudDb = snap.data();
-          if (cloudDb && cloudDb.data) {
-            const cloudVersion = cloudDb.version || 1;
-            if (!isInitialLoadDoneRef.current || cloudVersion >= serverVersionRef.current) {
-              applyServerData(cloudDb.data, cloudVersion);
-            }
-          }
-        }
-      },
-      (error) => {
-        console.warn('Firestore real-time sync notice, using server API fallback:', error?.message);
-      }
-    );
-
-    // Initial fallback fetch from server in case Firestore takes a moment
-    const fetchInitial = async () => {
+    const bootstrapFromFirestore = async () => {
       try {
         setSyncStatus('syncing');
-        const res = await fetch('/api/database');
-        if (!res.ok) throw new Error('Failed to load server database');
-        const result = await res.json();
-        if (result.success && result.data && active) {
-          applyServerData(result.data, result.version);
+        const loaded = await loadSchoolDatabaseFromFirestore(db);
+        if (loaded && loaded.data && active) {
+          cloudMetaRef.current = loaded.meta;
+          setCloudMeta(loaded.meta);
+          moduleHashesRef.current = loaded.moduleHashes;
+          applyServerData(loaded.data, loaded.version);
+          return;
         }
-      } catch (e) {
+
+        // Nếu Firestore trống hoàn toàn (lần khởi tạo đầu tiên), kiểm tra API hoặc đẩy dữ liệu khởi tạo lên Cloud Firestore
+        try {
+          const res = await fetch('/api/database');
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const result = await res.json();
+            if (result.success && result.data && active) {
+              const saved = await saveSchoolDatabaseToFirestore(db, result.data, {
+                baseVersion: Math.max(0, (result.version || 1) - 1),
+                updatedBy: 'initial-bootstrap',
+                forceAll: true,
+              });
+              cloudMetaRef.current = saved.meta;
+              setCloudMeta(saved.meta);
+              moduleHashesRef.current = saved.moduleHashes;
+              applyServerData(result.data, saved.version);
+              return;
+            }
+          }
+        } catch {}
+
+        if (active) {
+          isInitialLoadDoneRef.current = true;
+          setSyncStatus('synced');
+        }
+      } catch (err) {
+        console.warn('[Firestore] Lỗi tải khởi tạo:', err);
         if (active) {
           setSyncStatus('offline');
           isInitialLoadDoneRef.current = true;
         }
       }
     };
-    fetchInitial();
+
+    bootstrapFromFirestore();
+
+    // Lắng nghe duy nhất tài liệu manifest siêu nhẹ (school_database/meta) để cập nhật thời gian thực đa máy tính
+    const unsubscribe = onSnapshot(
+      doc(db, 'school_database', 'meta'),
+      async (snap) => {
+        if (!active || !snap.exists()) return;
+        const remoteMeta = snap.data() as SchoolDatabaseMeta;
+        if (!remoteMeta || typeof remoteMeta.version !== 'number') return;
+
+        // Bỏ qua nếu bản thân trình duyệt này vừa ghi phiên bản này
+        if (isInitialLoadDoneRef.current && remoteMeta.version <= serverVersionRef.current) {
+          return;
+        }
+
+        try {
+          if (!isInitialLoadDoneRef.current || !cloudMetaRef.current) {
+            const full = await loadSchoolDatabaseFromFirestore(db);
+            if (full && full.data && active) {
+              cloudMetaRef.current = full.meta;
+              setCloudMeta(full.meta);
+              moduleHashesRef.current = full.moduleHashes;
+              applyServerData(full.data, full.version);
+            }
+          } else {
+            const delta = await loadChangedModulesFromFirestore(
+              db,
+              remoteMeta,
+              cloudMetaRef.current.moduleVersions || {}
+            );
+            if (active && Object.keys(delta).length > 0) {
+              cloudMetaRef.current = remoteMeta;
+              setCloudMeta(remoteMeta);
+              const partialHashes = computeSectionHashes({
+                ...buildCurrentDatabasePayload(),
+                ...delta,
+              });
+              moduleHashesRef.current = partialHashes;
+              applyServerData(delta, remoteMeta.version);
+            } else if (active) {
+              serverVersionRef.current = remoteMeta.version;
+              cloudMetaRef.current = remoteMeta;
+              setCloudMeta(remoteMeta);
+            }
+          }
+        } catch (err) {
+          console.warn('[Firestore] Lỗi tải phân vùng đồng bộ:', err);
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, 'school_database/meta');
+        } catch {
+          if (active) setSyncStatus('error');
+        }
+      }
+    );
 
     return () => {
       active = false;
       try {
         unsubscribe();
-      } catch (e) {}
+      } catch {}
     };
   }, []);
 
-  // 2. Định kỳ kiểm tra phiên bản CSDL và tự động đồng bộ khi chuyển sang tab trình duyệt
-  useEffect(() => {
-    let active = true;
-    const pollServerVersion = async () => {
-      if (!isInitialLoadDoneRef.current || isSyncingFromServerRef.current) return;
-      try {
-        const res = await fetch('/api/database/version');
-        if (!res.ok) return;
-        const info = await res.json();
-        if (info.success && info.version > serverVersionRef.current && active) {
-          const fullRes = await fetch('/api/database');
-          if (!fullRes.ok) return;
-          const fullData = await fullRes.json();
-          if (fullData.success && fullData.data && active) {
-            applyServerData(fullData.data, fullData.version);
-          }
-        }
-      } catch (e) {}
-    };
-
-    const interval = setInterval(pollServerVersion, 6000);
-    const handleFocus = () => {
-      pollServerVersion();
-    };
-    window.addEventListener('focus', handleFocus);
-
-    return () => {
-      active = false;
-      clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
-    };
-  }, []);
-
-  // 3. Tự động đẩy thay đổi từ client lên Cloud Firestore & máy chủ (Real-time Cloud Sync)
+  // 2. Tự động đẩy CHỈ các phân vùng thay đổi lên Cloud Firestore (Delta Batch Write - tiết kiệm >90% hạn mức ghi)
   useEffect(() => {
     if (!isInitialLoadDoneRef.current) return;
     if (isSyncingFromServerRef.current) return;
@@ -1162,88 +1353,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     debouncedSyncTimerRef.current = setTimeout(async () => {
       try {
-        const payload = {
-          school,
-          schoolYears,
-          classes,
-          students,
-          subjectTeachers,
-          teachers,
-          departments,
-          users,
-          seats,
-          classroomConfig,
-          classOfficers,
-          parentRepresentatives,
-          yearlyPlan,
-          monthlyPlans,
-          scheduleWorkItems,
-          attendanceRecords,
-          academicScores,
-          subjectTrackings,
-          conductRecords,
-          violationRecords,
-          weeklyConductLogs,
-          studentProgressEntries,
-          studentSupportTags,
-          classActivities,
-          competitionClassConfig,
-          groupCompetitionRecords,
-          awardRecords,
-          talentProfiles,
-          termLocks,
-          semesterSummaryReports,
-          yearEndSummaryReport,
-          studentSemesterComments,
-          classBookApprovals,
-          auditLogs,
-          settings,
-        };
+        const payload = buildCurrentDatabasePayload();
+        const nextHashes = computeSectionHashes(payload);
+        const prevHashes = moduleHashesRef.current;
 
-        const currentHash = JSON.stringify(payload);
-        // CRITICAL GUARD: Only push to cloud/server if state has ACTUALLY been modified by user!
-        if (lastServerDataHashRef.current && currentHash === lastServerDataHashRef.current) {
+        const hasDirtySection = (Object.keys(nextHashes) as TrackedSectionKey[]).some(
+          (k) => prevHashes[k] !== nextHashes[k]
+        );
+        if (!hasDirtySection) {
           return;
         }
 
         setSyncStatus('syncing');
 
-        const nextVersion = serverVersionRef.current + 1;
-        const cloudDoc = {
-          version: nextVersion,
-          updatedAt: new Date().toISOString(),
-          data: payload,
-        };
-
-        let savedToCloud = false;
-        // 1. Direct write to Cloud Firestore
         try {
-          await setDoc(doc(db, 'school_database', 'main'), cloudDoc);
-          savedToCloud = true;
-          serverVersionRef.current = nextVersion;
-        } catch (fErr) {
-          console.warn('[Firestore] Cảnh báo lưu trực tiếp, chuyển qua server API:', fErr);
-        }
-
-        // 2. Dual persistence to server API
-        try {
-          const res = await fetch('/api/database', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ data: payload }),
+          const saved = await saveSchoolDatabaseToFirestore(db, payload, {
+            baseVersion: serverVersionRef.current,
+            updatedBy: currentUserRef.current?.email || currentUserRef.current?.name || 'user',
+            previousMeta: cloudMetaRef.current,
+            previousHashes: prevHashes,
           });
-          if (res.ok) {
-            const resData = await res.json();
-            if (resData.version && !savedToCloud) {
-              serverVersionRef.current = resData.version;
+          serverVersionRef.current = saved.version;
+          cloudMetaRef.current = saved.meta;
+          setCloudMeta(saved.meta);
+          moduleHashesRef.current = saved.moduleHashes;
+          try {
+            lastServerDataHashRef.current = JSON.stringify(payload);
+          } catch {}
+          setSyncStatus('synced');
+          setLastSyncedTime(new Date().toLocaleTimeString('vi-VN'));
+        } catch (fsErr) {
+          try {
+            handleFirestoreError(fsErr, OperationType.WRITE, 'school_database/meta');
+          } catch {}
+          // Fallback dự phòng qua Express API nếu kết nối trực tiếp Firestore bị chặn tạm thời
+          try {
+            const res = await fetch('/api/database', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ data: payload }),
+            });
+            if (res.ok) {
+              const resData = await res.json();
+              if (resData.version) serverVersionRef.current = resData.version;
+              moduleHashesRef.current = nextHashes;
+              setSyncStatus('synced');
+              setLastSyncedTime(new Date().toLocaleTimeString('vi-VN'));
+              return;
             }
-          }
-        } catch (apiErr) {}
-
-        lastServerDataHashRef.current = currentHash;
-        setSyncStatus('synced');
-        setLastSyncedTime(new Date().toLocaleTimeString('vi-VN'));
-      } catch (e) {
+          } catch {}
+          setSyncStatus('error');
+        }
+      } catch {
         setSyncStatus('offline');
       }
     }, 1200);
@@ -1702,10 +1863,237 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
+  const loginWithGoogle = async (
+    remember = true
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const fbUser = credential.user;
+      const fbEmail = (
+        fbUser?.email ||
+        fbUser?.providerData?.find((p) => p.providerId === 'google.com')?.email ||
+        fbUser?.providerData?.find((p) => Boolean(p.email))?.email ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+
+      if (!fbUser || !fbEmail) {
+        await signOut(auth).catch(() => {});
+        return {
+          success: false,
+          message: 'Không lấy được địa chỉ email từ tài khoản Google. Vui lòng thử lại.',
+        };
+      }
+
+      const idToken = await fbUser.getIdToken(true);
+
+      let authenticatedUser: User | null = null;
+      let serverUnavailable = false;
+
+      // 1. Primary: Verify Firebase Google ID token on Express backend
+      try {
+        const srvRes = await fetch('/api/auth/google-login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        });
+
+        const contentType = srvRes.headers.get('content-type') || '';
+        const isJson = contentType.includes('application/json');
+        const srvData = isJson ? await srvRes.json().catch(() => ({})) : {};
+
+        if (srvRes.ok && isJson && srvData.success && srvData.user) {
+          authenticatedUser = {
+            ...srvData.user,
+            lastLogin: new Date().toISOString(),
+          };
+        } else if (
+          isJson &&
+          srvData &&
+          srvData.success === false &&
+          typeof srvData.message === 'string' &&
+          srvData.message.trim().length > 0 &&
+          (srvRes.status === 400 || srvRes.status === 401 || srvRes.status === 403)
+        ) {
+          // Authoritative JSON rejection from Express backend -> honor strictly
+          await signOut(auth).catch(() => {});
+          return {
+            success: false,
+            message: srvData.message,
+          };
+        } else {
+          // Non-JSON response (e.g. reverse proxy / static host HTML 401/403/404) or transient 5xx
+          console.warn('[GoogleAuth] Non-API response from /api/auth/google-login:', srvRes.status, contentType);
+          serverUnavailable = true;
+        }
+      } catch (netErr) {
+        console.warn('[GoogleAuth] Backend API unreachable, checking Cloud Firestore directory:', netErr);
+        serverUnavailable = true;
+      }
+
+      // 2. Fallback when Express API is behind a proxy or static host:
+      // Firebase Auth SDK already verified the user directly with Google via signInWithPopup
+      if (!authenticatedUser && serverUnavailable) {
+        const hasGoogleProvider =
+          credential.providerId === 'google.com' ||
+          fbUser.providerData.some((p) => p.providerId === 'google.com');
+        if (!hasGoogleProvider) {
+          await signOut(auth).catch(() => {});
+          return {
+            success: false,
+            message: 'Chỉ chấp nhận đăng nhập bằng tài khoản Google/Gmail hợp lệ.',
+          };
+        }
+
+        let directoryUsers: User[] = users.length > 0 ? users : initialUsers;
+        let directoryTeachers: TeacherProfile[] = teachers.length > 0 ? teachers : initialTeachers;
+        try {
+          const [usersModSnap, staffModSnap] = await Promise.all([
+            getDoc(doc(db, 'school_modules', 'users')),
+            getDoc(doc(db, 'school_modules', 'staff')),
+          ]);
+          const cloudUsers = usersModSnap.exists() ? usersModSnap.data()?.payload?.users : null;
+          const cloudTeachers = staffModSnap.exists() ? staffModSnap.data()?.payload?.teachers : null;
+          if (Array.isArray(cloudUsers) && cloudUsers.length > 0) {
+            directoryUsers = cloudUsers;
+          }
+          if (Array.isArray(cloudTeachers) && cloudTeachers.length > 0) {
+            directoryTeachers = cloudTeachers;
+          }
+          if (!Array.isArray(cloudUsers) || cloudUsers.length === 0) {
+            const legacySnap = await getDoc(doc(db, 'school_database', 'main'));
+            if (legacySnap.exists()) {
+              const cloudDb = legacySnap.data();
+              if (Array.isArray(cloudDb?.data?.users) && cloudDb.data.users.length > 0) {
+                directoryUsers = cloudDb.data.users;
+              }
+              if (Array.isArray(cloudDb?.data?.teachers) && cloudDb.data.teachers.length > 0) {
+                directoryTeachers = cloudDb.data.teachers;
+              }
+            }
+          }
+        } catch (e) {}
+
+        let matched = directoryUsers.find(
+          (u) =>
+            (u.email && u.email.toLowerCase().trim() === fbEmail) ||
+            (u.username && u.username.toLowerCase().trim() === fbEmail)
+        );
+        if (!matched) {
+          const matchedTeacher = directoryTeachers.find(
+            (t) => t.email && t.email.toLowerCase().trim() === fbEmail
+          );
+          if (matchedTeacher) {
+            matched = directoryUsers.find((u) => u.teacherId === matchedTeacher.id);
+          }
+        }
+
+        if (!matched) {
+          await signOut(auth).catch(() => {});
+          return {
+            success: false,
+            message: `Email "${fbEmail}" chưa được cấp quyền trong danh sách tài khoản chính thức của Trường TH&THCS Nguyễn Đình Anh. Vui lòng chọn đúng Gmail đã đăng ký hoặc liên hệ Quản trị viên.`,
+          };
+        }
+
+        if (matched.status === 'locked' && matched.role !== 'ADMIN') {
+          await signOut(auth).catch(() => {});
+          return {
+            success: false,
+            message: 'Tài khoản này hiện đang bị tạm khóa. Vui lòng liên hệ Quản trị viên nhà trường.',
+          };
+        }
+
+        authenticatedUser = {
+          ...matched,
+          lastLogin: new Date().toISOString(),
+        };
+      }
+
+      if (!authenticatedUser) {
+        await signOut(auth).catch(() => {});
+        return {
+          success: false,
+          message: 'Không thể hoàn tất xác thực đăng nhập bằng Gmail. Vui lòng thử lại.',
+        };
+      }
+
+      currentUserRef.current = authenticatedUser;
+      setCurrentUser(authenticatedUser);
+      setIsAuthenticated(true);
+      setUsers((prev) => [authenticatedUser!, ...prev.filter((u) => u.id !== authenticatedUser!.id)]);
+      try {
+        if (remember) {
+          localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(authenticatedUser));
+        } else {
+          sessionStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(authenticatedUser));
+        }
+      } catch (e) {}
+
+      addAuditLog(
+        'Đăng nhập bằng Gmail',
+        `Người dùng ${authenticatedUser.name} (${authenticatedUser.role} - Gmail: ${authenticatedUser.email}) đã đăng nhập thành công qua Google.`,
+        'Xác thực',
+        authenticatedUser.email || authenticatedUser.username,
+        'SUCCESS'
+      );
+
+      await forceSyncWithServer(authenticatedUser);
+      return { success: true };
+    } catch (err: any) {
+      const code = err?.code || '';
+      console.error('[GoogleAuth] Popup sign-in error:', code, err?.message);
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return {
+          success: false,
+          message: 'Bạn đã đóng cửa sổ chọn tài khoản Google trước khi hoàn tất. Vui lòng bấm lại để đăng nhập.',
+        };
+      }
+      if (code === 'auth/popup-blocked') {
+        return {
+          success: false,
+          message: 'Trình duyệt đã chặn cửa sổ bật lên (Pop-up) của Google. Vui lòng cho phép Pop-up cho trang này rồi thử lại.',
+        };
+      }
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        return {
+          success: false,
+          message: `Tên miền "${host}" chưa có trong danh sách Authorized Domains của Firebase Auth. Vui lòng thêm "${host}" vào Firebase Console -> Authentication -> Settings -> Authorized domains.`,
+        };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          success: false,
+          message: 'Phương thức đăng nhập Google chưa được bật trong Firebase Console (Authentication -> Sign-in method -> Google).',
+        };
+      }
+      if (code === 'auth/network-request-failed') {
+        return {
+          success: false,
+          message: 'Không thể kết nối tới máy chủ xác thực Google. Vui lòng kiểm tra kết nối mạng và thử lại.',
+        };
+      }
+      if (code === 'auth/web-storage-unsupported' || code === 'auth/operation-not-supported-in-this-environment') {
+        return {
+          success: false,
+          message: 'Trình duyệt đang chặn bộ nhớ phiên (cookie bên thứ ba) trong khung xem trước. Vui lòng mở ứng dụng ở tab mới để đăng nhập bằng Gmail.',
+        };
+      }
+      return {
+        success: false,
+        message: `${err?.message || 'Đăng nhập bằng Gmail thất bại.'}${code ? ` (${code})` : ''}`,
+      };
+    }
+  };
+
   const logout = () => {
     if (currentUserRef.current) {
       addAuditLog('Đăng xuất hệ thống', `Người dùng ${currentUserRef.current.name} đã đăng xuất.`);
     }
+    signOut(auth).catch(() => {});
     currentUserRef.current = null;
     setCurrentUser(null);
     setIsAuthenticated(false);
@@ -1796,14 +2184,167 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const toggleApproveClassBook = (classId: string, comment?: string) => {
+  const getClassDepartment = (classId: string): string => {
     const targetClass = classes.find((c) => c.id === classId);
+    if (!targetClass) return '';
+    const byId = targetClass.homeroomTeacherId
+      ? teachers.find((t) => t.id === targetClass.homeroomTeacherId)
+      : undefined;
+    const byName =
+      !byId && targetClass.homeroomTeacherName
+        ? teachers.find(
+            (t) =>
+              t.fullName.trim().toLowerCase() ===
+              targetClass.homeroomTeacherName.trim().toLowerCase()
+          )
+        : undefined;
+    const linkedTeacher = byId || byName;
+    if (linkedTeacher?.department) {
+      return normalizeDepartmentName(linkedTeacher.department);
+    }
+    const linkedUser = users.find(
+      (u) =>
+        u.homeroomClassId === targetClass.id ||
+        (targetClass.homeroomTeacherId && u.id === targetClass.homeroomTeacherId)
+    );
+    if (linkedUser?.department) {
+      return normalizeDepartmentName(linkedUser.department);
+    }
+    return '';
+  };
+
+  const canApproveClassBook = (classId: string) => {
+    const classDepartment = getClassDepartment(classId);
+    if (!currentUser) {
+      return {
+        allowed: false,
+        reason: 'Vui lòng đăng nhập để thực hiện ký duyệt sổ chủ nhiệm.',
+        classDepartment,
+        userDepartment: '',
+        isVicePrincipal: false,
+      };
+    }
+
+    if (currentUser.role === 'ADMIN') {
+      return {
+        allowed: true,
+        classDepartment,
+        userDepartment: normalizeDepartmentName(currentUser.department),
+        isVicePrincipal: false,
+      };
+    }
+
+    if (currentUser.role !== 'BGH') {
+      return {
+        allowed: false,
+        reason: 'Chỉ Ban Giám Hiệu hoặc Quản trị viên mới có quyền duyệt sổ chủ nhiệm.',
+        classDepartment,
+        userDepartment: normalizeDepartmentName(currentUser.department),
+        isVicePrincipal: false,
+      };
+    }
+
+    const linkedTeacher = teachers.find(
+      (t) =>
+        (currentUser.teacherId && t.id === currentUser.teacherId) ||
+        (currentUser.email &&
+          t.email &&
+          t.email.toLowerCase().trim() === currentUser.email.toLowerCase().trim())
+    );
+    const dutyText = `${currentUser.dutyRole || ''} ${linkedTeacher?.duty || ''} ${currentUser.title || ''}`.toLowerCase();
+    const isVicePrincipal = dutyText.includes('phó hiệu trưởng');
+    const userDepartment = normalizeDepartmentName(
+      currentUser.department || linkedTeacher?.department
+    );
+
+    if (!isVicePrincipal) {
+      return {
+        allowed: true,
+        classDepartment,
+        userDepartment,
+        isVicePrincipal: false,
+      };
+    }
+
+    if (!userDepartment) {
+      return {
+        allowed: false,
+        reason:
+          'Tài khoản Phó Hiệu trưởng chưa được gán Tổ chuyên môn. Vui lòng liên hệ Quản trị viên để cập nhật.',
+        classDepartment,
+        userDepartment: '',
+        isVicePrincipal: true,
+      };
+    }
+
+    if (!classDepartment) {
+      return {
+        allowed: false,
+        reason: `Lớp này chưa xác định Tổ chuyên môn (chưa có GVCN thuộc tổ) nên Phó Hiệu trưởng (${userDepartment}) chưa thể duyệt sổ.`,
+        classDepartment: '',
+        userDepartment,
+        isVicePrincipal: true,
+      };
+    }
+
+    const isSameDepartment =
+      classDepartment.trim().toLowerCase() === userDepartment.trim().toLowerCase();
+
+    if (!isSameDepartment) {
+      return {
+        allowed: false,
+        reason: `Phó Hiệu trưởng thuộc ${userDepartment} chỉ được duyệt sổ chủ nhiệm của tổ chuyên môn này (lớp này thuộc ${classDepartment}).`,
+        classDepartment,
+        userDepartment,
+        isVicePrincipal: true,
+      };
+    }
+
+    return {
+      allowed: true,
+      classDepartment,
+      userDepartment,
+      isVicePrincipal: true,
+    };
+  };
+
+  const toggleApproveClassBook = (
+    classId: string,
+    comment?: string,
+    forceApproved?: boolean
+  ): { success: boolean; message?: string } => {
+    const targetClass = classes.find((c) => c.id === classId);
+    const permission = canApproveClassBook(classId);
+
+    if (!permission.allowed) {
+      addAuditLog(
+        'Từ chối duyệt Sổ Chủ Nhiệm',
+        `${currentUser?.name || 'Người dùng'} không có quyền duyệt Sổ lớp ${
+          targetClass?.className || classId
+        }. Lý do: ${permission.reason || 'Ngoài phạm vi tổ chuyên môn.'}`,
+        'Phê duyệt Sổ Chủ Nhiệm',
+        classId,
+        'WARNING'
+      );
+      return {
+        success: false,
+        message:
+          permission.reason ||
+          'Bạn không có quyền duyệt sổ chủ nhiệm của lớp thuộc tổ chuyên môn này.',
+      };
+    }
+
     const existing = classBookApprovals.find((a) => a.classId === classId);
-    const willApprove = !existing?.isApproved;
+    const willApprove =
+      forceApproved !== undefined ? forceApproved : !existing?.isApproved;
 
     const nowStr = new Date().toLocaleDateString('vi-VN');
     const approverName = currentUser?.name || 'Phan Đức Quý';
-    const approverRole = currentUser?.role === 'BGH' ? 'Hiệu trưởng nhà trường' : 'Ban Giám Hiệu';
+    const approverRole = permission.isVicePrincipal
+      ? `Phó Hiệu trưởng (${permission.userDepartment})`
+      : currentUser?.role === 'BGH'
+      ? 'Hiệu trưởng nhà trường'
+      : 'Quản trị viên / Ban Giám Hiệu';
 
     const updated: ClassBookApproval = {
       classId,
@@ -1825,10 +2366,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     addAuditLog(
       willApprove ? 'BGH Phê duyệt Sổ Chủ Nhiệm' : 'BGH Hủy duyệt Sổ',
-      `${approverName} (${approverRole}) đã ${willApprove ? 'ký duyệt' : 'hủy phê duyệt'} Sổ Chủ Nhiệm lớp ${
-        targetClass?.className || classId
-      }.`
+      `${approverName} (${approverRole}) đã ${
+        willApprove ? 'ký duyệt' : 'hủy phê duyệt'
+      } Sổ Chủ Nhiệm lớp ${targetClass?.className || classId}${
+        permission.classDepartment ? ` (${permission.classDepartment})` : ''
+      }.`,
+      'Phê duyệt Sổ Chủ Nhiệm',
+      classId,
+      'SUCCESS'
     );
+
+    return {
+      success: true,
+      message: willApprove
+        ? `Đã ký duyệt Sổ Chủ Nhiệm lớp ${targetClass?.className || classId}.`
+        : `Đã hủy phê duyệt Sổ Chủ Nhiệm lớp ${targetClass?.className || classId}.`,
+    };
   };
 
   const addClass = (data: Omit<ClassEntity, 'id' | 'createdAt' | 'updatedAt'>) => {
@@ -4888,104 +5441,748 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // 3. Chuyển lớp / Lên lớp sang năm học mới (Mục 8)
-  const promoteClassToNewYear = (config: ClassPromotionConfig) => {
-    let targetYear = schoolYears.find((y) => y.id === config.targetSchoolYearId);
-    if (!targetYear) {
-      const newYearId = config.targetSchoolYearId || `sy-${Date.now()}`;
+  // 3. Chuyển lớp / Lên lớp sang năm học mới (Chỉ dành cho Quản trị viên - ADMIN)
+  const deriveSchoolYearMeta = (
+    rawCode?: string,
+    rawName?: string,
+    rawStartDate?: string,
+    rawEndDate?: string
+  ) => {
+    const cleanCode = (rawCode || '').trim();
+    const yearMatch = cleanCode.match(/^(\d{4})\s*-\s*(\d{4})$/);
+    if (yearMatch) {
+      const y1 = yearMatch[1];
+      const y2 = yearMatch[2];
+      const normalizedCode = `${y1}-${y2}`;
+      return {
+        code: normalizedCode,
+        name: rawName?.trim() || `Năm học ${y1} - ${y2}`,
+        startDate: rawStartDate?.trim() || `05/09/${y1}`,
+        endDate: rawEndDate?.trim() || `31/05/${y2}`,
+      };
+    }
+    const nowYear = new Date().getFullYear();
+    const fallbackCode = cleanCode || `${nowYear}-${nowYear + 1}`;
+    return {
+      code: fallbackCode,
+      name: rawName?.trim() || `Năm học ${fallbackCode.replace('-', ' - ')}`,
+      startDate: rawStartDate?.trim() || `05/09/${nowYear}`,
+      endDate: rawEndDate?.trim() || `31/05/${nowYear + 1}`,
+    };
+  };
+
+  const getStudentPromotionDuplicateKey = (st: {
+    studentCode?: string;
+    fullName?: string;
+    birthDate?: string;
+  }) => {
+    const code = (st.studentCode || '').trim().toLowerCase();
+    if (code) return `code:${code}`;
+    const name = (st.fullName || '').trim().toLowerCase();
+    const dob = (st.birthDate || '').trim().toLowerCase();
+    return `name:${name}|${dob}`;
+  };
+
+  const buildClonedStudent = (
+    originalStudent: Student | undefined,
+    fallbackName: string,
+    fallbackGender: 'Nam' | 'Nữ',
+    fallbackCode: string | undefined,
+    targetClassId: string,
+    targetSchoolYearId: string,
+    stt: number,
+    options: {
+      keepProfiles: boolean;
+      keepParents: boolean;
+      keepTalents: boolean;
+      keepProgressNotes: boolean;
+      keepGroupNumber: boolean;
+    },
+    transitionNote: string,
+    uniqueSuffix: string
+  ): Student => {
+    const nowIso = new Date().toISOString();
+    const preservedCode =
+      (originalStudent?.studentCode || fallbackCode || '').trim() ||
+      `HS-${targetSchoolYearId.replace(/[^0-9]/g, '').slice(0, 4) || 'NEW'}-${String(stt).padStart(3, '0')}`;
+    const combinedNotes = options.keepProgressNotes && originalStudent?.notes?.trim()
+      ? `${originalStudent.notes.trim()} | ${transitionNote}`
+      : transitionNote;
+
+    return {
+      id: `hs-prom-${originalStudent?.id || 'item'}-${uniqueSuffix}`,
+      stt,
+      studentCode: preservedCode,
+      classId: targetClassId,
+      schoolYearId: targetSchoolYearId,
+      fullName: originalStudent?.fullName || fallbackName,
+      gender: originalStudent?.gender || fallbackGender,
+      birthDate: originalStudent?.birthDate || '',
+      ethnicity: originalStudent?.ethnicity || 'Kinh',
+      address: options.keepProfiles ? (originalStudent?.address || '') : '',
+      residence: options.keepProfiles ? (originalStudent?.residence || '') : '',
+      phone: options.keepProfiles ? (originalStudent?.phone || '') : '',
+      fatherName: options.keepParents ? originalStudent?.fatherName : undefined,
+      fatherJob: options.keepParents ? originalStudent?.fatherJob : undefined,
+      fatherPhone: options.keepParents ? originalStudent?.fatherPhone : undefined,
+      motherName: options.keepParents ? originalStudent?.motherName : undefined,
+      motherJob: options.keepParents ? originalStudent?.motherJob : undefined,
+      motherPhone: options.keepParents ? originalStudent?.motherPhone : undefined,
+      guardianName: options.keepParents ? originalStudent?.guardianName : undefined,
+      emergencyContact: options.keepParents ? originalStudent?.emergencyContact : undefined,
+      familyNotes: options.keepParents ? originalStudent?.familyNotes : undefined,
+      outstandingAbility: options.keepTalents ? originalStudent?.outstandingAbility : undefined,
+      favoriteSubject: options.keepTalents ? originalStudent?.favoriteSubject : undefined,
+      supportNeededSubject: options.keepProgressNotes ? originalStudent?.supportNeededSubject : undefined,
+      talents: options.keepTalents ? originalStudent?.talents : undefined,
+      achievements: options.keepTalents ? originalStudent?.achievements : undefined,
+      groupNumber: options.keepGroupNumber
+        ? (originalStudent?.groupNumber || ((stt - 1) % 4) + 1)
+        : (((stt - 1) % 4) + 1),
+      isPoorHousehold: options.keepProfiles ? (originalStudent?.isPoorHousehold || false) : false,
+      policyPriority: options.keepProfiles ? originalStudent?.policyPriority : undefined,
+      needsAttention: options.keepProgressNotes ? (originalStudent?.needsAttention || false) : false,
+      needsSupport: options.keepProgressNotes ? (originalStudent?.needsSupport || false) : false,
+      supportReason: options.keepProgressNotes ? originalStudent?.supportReason : undefined,
+      hasSpecialTalent: options.keepTalents ? (originalStudent?.hasSpecialTalent || false) : false,
+      hasProgress: false,
+      status: 'active',
+      notes: combinedNotes,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  };
+
+  const promoteClassToNewYear = (config: ClassPromotionConfig): PromotionExecutionResult => {
+    if (currentUser?.role !== 'ADMIN') {
+      return {
+        success: false,
+        message: 'Chỉ tài khoản Quản trị viên (ADMIN) mới có quyền thực hiện lên lớp năm học mới.',
+      };
+    }
+
+    const sourceClass = classes.find((c) => c.id === config.sourceClassId);
+    if (!sourceClass) {
+      return { success: false, message: 'Không tìm thấy lớp nguồn cần lên lớp.' };
+    }
+
+    const sourceYear = schoolYears.find((y) => y.id === config.sourceSchoolYearId);
+    const normalizedStudents = config.students.map((item) => {
+      const action: StudentPromotionAction =
+        item.action || (item.isPromoted ? 'promote' : 'retain');
+      return { ...item, action };
+    });
+
+    const promotedItems = normalizedStudents.filter((s) => s.action === 'promote');
+    const retainedItems = normalizedStudents.filter((s) => s.action === 'retain');
+    const graduatedItems = normalizedStudents.filter((s) => s.action === 'graduate');
+    const transferOutItems = normalizedStudents.filter((s) => s.action === 'transfer_out');
+
+    const needsTargetYear = promotedItems.length > 0 || retainedItems.length > 0;
+
+    if (promotedItems.length > 0 && !config.targetClassName.trim()) {
+      return { success: false, message: 'Vui lòng nhập tên lớp đích cho học sinh được lên lớp.' };
+    }
+
+    let nextSchoolYears = [...schoolYears];
+    let targetYear = nextSchoolYears.find(
+      (y) =>
+        (config.targetSchoolYearId && y.id === config.targetSchoolYearId) ||
+        (config.targetYearCode && y.code.trim().toLowerCase() === config.targetYearCode.trim().toLowerCase())
+    );
+
+    if (needsTargetYear && !targetYear) {
+      const meta = deriveSchoolYearMeta(
+        config.targetYearCode,
+        config.targetYearName,
+        config.targetStartDate,
+        config.targetEndDate
+      );
       const newYear: SchoolYear = {
-        id: newYearId,
-        code: '2027-2028',
-        name: 'Năm học 2027 - 2028',
-        startDate: '05/09/2027',
-        endDate: '31/05/2028',
+        id: `sy-${meta.code.replace(/[^a-zA-Z0-9-]/g, '')}-${Date.now().toString().slice(-4)}`,
+        code: meta.code,
+        name: meta.name,
+        startDate: meta.startDate,
+        endDate: meta.endDate,
         status: 'active',
-        isCurrent: true,
+        isCurrent: Boolean(config.setTargetYearAsCurrent),
         createdAt: new Date().toISOString(),
       };
-      setSchoolYears((prev) => [newYear, ...prev]);
+      nextSchoolYears = [newYear, ...nextSchoolYears];
       targetYear = newYear;
     }
 
-    const newClassId = `class-${config.targetClassName.replace(/[^a-zA-Z0-9]/g, '-')}-${Date.now().toString().slice(-4)}`;
-    const promotedStudentsList = config.students.filter((s) => s.isPromoted);
+    if (needsTargetYear && targetYear && targetYear.id === config.sourceSchoolYearId) {
+      return {
+        success: false,
+        message: 'Năm học đích phải khác với năm học nguồn khi thực hiện lên lớp.',
+      };
+    }
 
-    const newClass: ClassEntity = {
-      id: newClassId,
-      schoolId: school.id,
-      schoolYearId: targetYear.id,
-      grade: config.targetGrade,
-      className: config.targetClassName,
-      homeroomTeacherId: currentUser?.id || '',
-      homeroomTeacherName: currentUser?.name || 'Chưa phân công',
-      roomNumber: config.targetRoomNumber,
-      studyShift: config.studyShift,
-      studentCount: promotedStudentsList.length,
-      characteristics: `Lớp ${config.targetClassName} được chuyển tiếp từ lớp ${currentClass?.className || '7/1'} năm học trước.`,
-      advantages: 'Học sinh có ý thức kỷ luật tốt, ban cán sự lớp đoàn kết gương mẫu.',
-      difficulties: 'Khối lớp mới với nhiều yêu cầu kiến thức nâng cao, cần tiếp tục bồi dưỡng.',
-      goals: '100% học sinh duy trì sĩ số, không có học sinh bỏ học giữa chừng; Chi đội Vững mạnh xuất sắc.',
-      notes: `Chuyển lớp thành công ngày ${new Date().toLocaleDateString('vi-VN')}.`,
-      isDemo: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+    if (targetYear && config.setTargetYearAsCurrent) {
+      const activeId = targetYear.id;
+      nextSchoolYears = nextSchoolYears.map((y) => ({
+        ...y,
+        isCurrent: y.id === activeId,
+      }));
+    }
+
+    if (config.lockSourceYear && sourceYear && (!targetYear || sourceYear.id !== targetYear.id)) {
+      nextSchoolYears = nextSchoolYears.map((y) =>
+        y.id === sourceYear.id ? { ...y, status: 'locked' } : y
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const todayStr = new Date().toLocaleDateString('vi-VN');
+    let nextClasses = [...classes];
+    let createdClassesCount = 0;
+    let reusedClassesCount = 0;
+
+    const resolveOrCreateTargetClass = (
+      className: string,
+      grade: string,
+      roomNumber: string,
+      studyShift: ClassEntity['studyShift'],
+      homeroomTeacherId?: string,
+      homeroomTeacherName?: string,
+      customCharacteristics?: string
+    ): ClassEntity => {
+      const normalizedName = className.trim().toLowerCase();
+      const existingIdx = nextClasses.findIndex(
+        (c) =>
+          c.schoolYearId === targetYear!.id &&
+          c.className.trim().toLowerCase() === normalizedName
+      );
+
+      if (existingIdx >= 0) {
+        reusedClassesCount += 1;
+        const existing = nextClasses[existingIdx];
+        if (homeroomTeacherId && !existing.homeroomTeacherId) {
+          const updated: ClassEntity = {
+            ...existing,
+            homeroomTeacherId,
+            homeroomTeacherName: homeroomTeacherName || existing.homeroomTeacherName,
+            updatedAt: nowIso,
+          };
+          nextClasses[existingIdx] = updated;
+          return updated;
+        }
+        return existing;
+      }
+
+      createdClassesCount += 1;
+      const newClass: ClassEntity = {
+        id: `class-${className.trim().replace(/[^a-zA-Z0-9]/g, '-')}-${Date.now().toString().slice(-4)}-${createdClassesCount}`,
+        schoolId: school.id,
+        schoolYearId: targetYear!.id,
+        grade: grade.trim() || sourceClass.grade,
+        className: className.trim(),
+        homeroomTeacherId: homeroomTeacherId || '',
+        homeroomTeacherName: homeroomTeacherName || 'Chưa phân công',
+        roomNumber: roomNumber.trim() || sourceClass.roomNumber || 'P.101',
+        studyShift,
+        studentCount: 0,
+        characteristics:
+          customCharacteristics ||
+          `Lớp ${className.trim()} được chuyển tiếp từ lớp ${sourceClass.className} (${sourceYear?.name || 'năm học trước'}).`,
+        advantages: sourceClass.advantages || '',
+        difficulties: sourceClass.difficulties || '',
+        goals: sourceClass.goals || '',
+        notes: `Khởi tạo từ chức năng lên lớp ngày ${todayStr}.`,
+        isDemo: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      nextClasses = [newClass, ...nextClasses];
+      return newClass;
     };
 
-    setClasses((prev) => [newClass, ...prev]);
+    const existingTargetKeys = new Set<string>();
+    const classStudentCounts = new Map<string, number>();
 
-    const clonedStudents: Student[] = promotedStudentsList.map((item, idx) => {
-      const originalStudent = students.find((s) => s.id === item.studentId);
-      return {
-        id: `hs-prom-${item.studentId}-${Date.now().toString().slice(-4)}`,
-        stt: idx + 1,
-        studentCode: `HS${String(idx + 1).padStart(3, '0')}`,
-        classId: newClassId,
-        schoolYearId: targetYear.id,
-        fullName: originalStudent?.fullName || item.studentName,
-        gender: originalStudent?.gender || item.gender,
-        birthDate: originalStudent?.birthDate || '2013-01-01',
-        ethnicity: originalStudent?.ethnicity || 'Kinh',
-        address: config.keepProfiles ? (originalStudent?.address || 'Thành phố Huế') : 'Thành phố Huế',
-        residence: config.keepProfiles ? (originalStudent?.residence || 'Thành phố Huế') : 'Thành phố Huế',
-        phone: originalStudent?.phone || '',
-        fatherName: config.keepParents ? originalStudent?.fatherName : undefined,
-        fatherPhone: config.keepParents ? originalStudent?.fatherPhone : undefined,
-        fatherJob: config.keepParents ? originalStudent?.fatherJob : undefined,
-        motherName: config.keepParents ? originalStudent?.motherName : undefined,
-        motherPhone: config.keepParents ? originalStudent?.motherPhone : undefined,
-        motherJob: config.keepParents ? originalStudent?.motherJob : undefined,
-        groupNumber: ((idx % 4) + 1),
-        isPoorHousehold: originalStudent?.isPoorHousehold || false,
-        policyPriority: originalStudent?.policyPriority,
-        needsAttention: originalStudent?.needsAttention || false,
-        needsSupport: originalStudent?.needsSupport || false,
-        hasSpecialTalent: config.keepTalents ? (originalStudent?.hasSpecialTalent || false) : false,
-        talents: config.keepTalents ? originalStudent?.talents : undefined,
-        hasProgress: false,
-        status: 'active',
-        notes: item.notes || `Chuyển từ lớp ${currentClass?.className || '7/1'} lên lớp ${config.targetClassName}`,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+    if (targetYear) {
+      students
+        .filter((s) => s.schoolYearId === targetYear!.id)
+        .forEach((s) => {
+          existingTargetKeys.add(getStudentPromotionDuplicateKey(s));
+          classStudentCounts.set(s.classId, (classStudentCounts.get(s.classId) || 0) + 1);
+        });
+    }
+
+    const clonedStudents: Student[] = [];
+    let promotedStudentsCount = 0;
+    let retainedStudentsCount = 0;
+    let skippedDuplicatesCount = 0;
+    let primaryTargetClassId: string | undefined;
+
+    const cloneOptions = {
+      keepProfiles: config.keepProfiles,
+      keepParents: config.keepParents,
+      keepTalents: config.keepTalents,
+      keepProgressNotes: config.keepProgressNotes,
+      keepGroupNumber: config.keepGroupNumber ?? true,
+    };
+
+    // 1. Học sinh được lên lớp
+    if (promotedItems.length > 0 && targetYear) {
+      const targetClass = resolveOrCreateTargetClass(
+        config.targetClassName,
+        config.targetGrade,
+        config.targetRoomNumber,
+        config.studyShift,
+        config.targetHomeroomTeacherId,
+        config.targetHomeroomTeacherName
+      );
+      primaryTargetClassId = targetClass.id;
+
+      promotedItems.forEach((item, idx) => {
+        const originalStudent = students.find((s) => s.id === item.studentId);
+        const dupKey = getStudentPromotionDuplicateKey({
+          studentCode: originalStudent?.studentCode || item.studentCode,
+          fullName: originalStudent?.fullName || item.studentName,
+          birthDate: originalStudent?.birthDate,
+        });
+        if (existingTargetKeys.has(dupKey)) {
+          skippedDuplicatesCount += 1;
+          return;
+        }
+        existingTargetKeys.add(dupKey);
+        const nextStt = (classStudentCounts.get(targetClass.id) || 0) + 1;
+        classStudentCounts.set(targetClass.id, nextStt);
+        const note =
+          item.notes?.trim() ||
+          `Lên lớp từ ${sourceClass.className} (${sourceYear?.code || ''}) sang ${targetClass.className} ngày ${todayStr}`;
+        clonedStudents.push(
+          buildClonedStudent(
+            originalStudent,
+            item.studentName,
+            item.gender,
+            item.studentCode,
+            targetClass.id,
+            targetYear!.id,
+            nextStt,
+            cloneOptions,
+            note,
+            `${Date.now().toString().slice(-4)}-p${idx}`
+          )
+        );
+        promotedStudentsCount += 1;
+      });
+    }
+
+    // 2. Học sinh ở lại lớp (Lưu ban) - chuyển sang năm học mới nhưng giữ nguyên khối
+    if (retainedItems.length > 0 && targetYear) {
+      retainedItems.forEach((item, idx) => {
+        const retainClassName =
+          item.targetClassName?.trim() ||
+          config.retainTargetClassName?.trim() ||
+          sourceClass.className;
+        const retainClass = resolveOrCreateTargetClass(
+          retainClassName,
+          sourceClass.grade,
+          sourceClass.roomNumber,
+          sourceClass.studyShift,
+          '',
+          'Chưa phân công',
+          `Lớp ${retainClassName} (Khối ${sourceClass.grade}) - tiếp nhận hồ sơ năm học ${targetYear!.code}.`
+        );
+        if (!primaryTargetClassId) primaryTargetClassId = retainClass.id;
+
+        const originalStudent = students.find((s) => s.id === item.studentId);
+        const dupKey = getStudentPromotionDuplicateKey({
+          studentCode: originalStudent?.studentCode || item.studentCode,
+          fullName: originalStudent?.fullName || item.studentName,
+          birthDate: originalStudent?.birthDate,
+        });
+        if (existingTargetKeys.has(dupKey)) {
+          skippedDuplicatesCount += 1;
+          return;
+        }
+        existingTargetKeys.add(dupKey);
+        const nextStt = (classStudentCounts.get(retainClass.id) || 0) + 1;
+        classStudentCounts.set(retainClass.id, nextStt);
+        const note =
+          item.notes?.trim() ||
+          `Ở lại lớp (Khối ${sourceClass.grade}) từ ${sourceClass.className} (${sourceYear?.code || ''}) ngày ${todayStr}`;
+        clonedStudents.push(
+          buildClonedStudent(
+            originalStudent,
+            item.studentName,
+            item.gender,
+            item.studentCode,
+            retainClass.id,
+            targetYear!.id,
+            nextStt,
+            cloneOptions,
+            note,
+            `${Date.now().toString().slice(-4)}-r${idx}`
+          )
+        );
+        retainedStudentsCount += 1;
+      });
+    }
+
+    // 3. Học sinh tốt nghiệp THCS hoặc chuyển trường/nghỉ học -> cập nhật trạng thái hồ sơ ở năm học nguồn
+    const graduatedIds = new Map(graduatedItems.map((i) => [i.studentId, i.notes?.trim() || '']));
+    const transferOutIds = new Map(transferOutItems.map((i) => [i.studentId, i.notes?.trim() || '']));
+
+    const updatedSourceStudents = students.map((st) => {
+      if (graduatedIds.has(st.id)) {
+        const customNote = graduatedIds.get(st.id);
+        const gradTag = customNote || `Đã hoàn thành chương trình / Tốt nghiệp THCS (${sourceYear?.code || ''}) - cập nhật ngày ${todayStr}`;
+        return {
+          ...st,
+          status: 'locked' as const,
+          notes: st.notes?.includes('Tốt nghiệp') ? st.notes : (st.notes ? `${st.notes} | ${gradTag}` : gradTag),
+          updatedAt: nowIso,
+        };
+      }
+      if (transferOutIds.has(st.id)) {
+        const customNote = transferOutIds.get(st.id);
+        const outTag = customNote || `Chuyển trường / Không chuyển tiếp sang năm học mới (${todayStr})`;
+        return {
+          ...st,
+          status: 'locked' as const,
+          notes: st.notes ? `${st.notes} | ${outTag}` : outTag,
+          updatedAt: nowIso,
+        };
+      }
+      return st;
     });
 
-    setStudents((prev) => [...prev, ...clonedStudents]);
+    const finalStudents = [...updatedSourceStudents, ...clonedStudents];
 
-    const newSeats = generateDefaultSeats(clonedStudents);
-    setSeats((prev) => [...prev, ...newSeats]);
+    // Cập nhật lại sĩ số chính xác cho các lớp thuộc năm học đích
+    if (targetYear) {
+      nextClasses = nextClasses.map((cls) => {
+        if (cls.schoolYearId !== targetYear!.id) return cls;
+        const exactCount = finalStudents.filter((s) => s.classId === cls.id).length;
+        return { ...cls, studentCount: exactCount, updatedAt: nowIso };
+      });
+    }
+
+    setSchoolYears(nextSchoolYears);
+    setClasses(nextClasses);
+    setStudents(finalStudents);
+
+    if (clonedStudents.length > 0) {
+      const newSeats = generateDefaultSeats(clonedStudents);
+      setSeats((prev) => [...prev, ...newSeats]);
+    }
+
+    if (config.setTargetYearAsCurrent && primaryTargetClassId) {
+      setSelectedClassId(primaryTargetClassId);
+      try {
+        localStorage.setItem(STORAGE_KEYS.SELECTED_CLASS, primaryTargetClassId);
+      } catch (e) {}
+    }
+
+    const summaryParts: string[] = [];
+    if (promotedStudentsCount > 0) summaryParts.push(`${promotedStudentsCount} HS lên lớp ${config.targetClassName}`);
+    if (retainedStudentsCount > 0) summaryParts.push(`${retainedStudentsCount} HS ở lại lớp`);
+    if (graduatedItems.length > 0) summaryParts.push(`${graduatedItems.length} HS tốt nghiệp THCS`);
+    if (transferOutItems.length > 0) summaryParts.push(`${transferOutItems.length} HS chuyển trường/nghỉ`);
+    if (skippedDuplicatesCount > 0) summaryParts.push(`bỏ qua ${skippedDuplicatesCount} HS đã tồn tại ở năm học đích`);
+
+    const summaryMessage =
+      summaryParts.length > 0
+        ? `Hoàn tất xử lý lớp ${sourceClass.className}: ${summaryParts.join(', ')}.`
+        : `Không có hồ sơ mới nào được chuyển (có thể tất cả học sinh đã tồn tại ở năm học đích).`;
 
     addAuditLog(
-      'Chuyển lớp sang năm học mới',
-      `Đã chuyển tiếp ${clonedStudents.length}/${config.students.length} học sinh sang lớp mới ${config.targetClassName} (${targetYear.name}).`,
-      'Chuyển lớp & Niên khóa',
-      newClassId,
+      'Lên lớp năm học mới',
+      `${summaryMessage} (Năm học đích: ${targetYear?.name || 'Lưu trữ tốt nghiệp'})`,
+      'Lên lớp & Niên khóa',
+      primaryTargetClassId || sourceClass.id,
       'SUCCESS'
     );
 
     return {
       success: true,
-      message: `Đã chuyển thành công ${clonedStudents.length} học sinh sang lớp ${config.targetClassName}!`,
-      targetClassId: newClassId,
+      message: summaryMessage,
+      targetSchoolYearId: targetYear?.id,
+      targetClassId: primaryTargetClassId,
+      createdClassesCount,
+      reusedClassesCount,
+      promotedStudentsCount,
+      retainedStudentsCount,
+      graduatedStudentsCount: graduatedItems.length,
+      skippedDuplicatesCount,
+      transferOutCount: transferOutItems.length,
+    };
+  };
+
+  // 3b. Lên lớp hàng loạt toàn trường sang năm học mới (Chỉ dành cho Quản trị viên - ADMIN)
+  const promoteSchoolToNewYear = (config: BulkPromotionConfig): PromotionExecutionResult => {
+    if (currentUser?.role !== 'ADMIN') {
+      return {
+        success: false,
+        message: 'Chỉ tài khoản Quản trị viên (ADMIN) mới có quyền lên lớp hàng loạt toàn trường.',
+      };
+    }
+
+    const activePlans = config.plans.filter((p) => p.enabled);
+    if (activePlans.length === 0) {
+      return {
+        success: false,
+        message: 'Vui lòng chọn ít nhất một lớp để thực hiện lên lớp hoặc xét tốt nghiệp.',
+      };
+    }
+
+    const promotePlans = activePlans.filter((p) => p.mode === 'promote');
+    const graduatePlans = activePlans.filter((p) => p.mode === 'graduate');
+
+    for (const plan of promotePlans) {
+      if (!plan.targetClassName.trim() || !plan.targetGrade.trim()) {
+        return {
+          success: false,
+          message: `Lớp nguồn ${plan.sourceClassName} chưa có tên lớp đích hoặc khối đích hợp lệ.`,
+        };
+      }
+    }
+
+    const sourceYear = schoolYears.find((y) => y.id === config.sourceSchoolYearId);
+    let nextSchoolYears = [...schoolYears];
+    let targetYear = nextSchoolYears.find(
+      (y) =>
+        (config.targetSchoolYearId && y.id === config.targetSchoolYearId) ||
+        (config.targetYearCode && y.code.trim().toLowerCase() === config.targetYearCode.trim().toLowerCase())
+    );
+
+    if (promotePlans.length > 0 && !targetYear) {
+      if (!config.targetYearCode.trim()) {
+        return { success: false, message: 'Vui lòng nhập mã năm học đích (ví dụ: 2027-2028).' };
+      }
+      const meta = deriveSchoolYearMeta(
+        config.targetYearCode,
+        config.targetYearName,
+        config.targetStartDate,
+        config.targetEndDate
+      );
+      const newYear: SchoolYear = {
+        id: `sy-${meta.code.replace(/[^a-zA-Z0-9-]/g, '')}-${Date.now().toString().slice(-4)}`,
+        code: meta.code,
+        name: meta.name,
+        startDate: meta.startDate,
+        endDate: meta.endDate,
+        status: 'active',
+        isCurrent: config.setTargetYearAsCurrent,
+        createdAt: new Date().toISOString(),
+      };
+      nextSchoolYears = [newYear, ...nextSchoolYears];
+      targetYear = newYear;
+    }
+
+    if (promotePlans.length > 0 && targetYear && targetYear.id === config.sourceSchoolYearId) {
+      return {
+        success: false,
+        message: 'Năm học đích phải khác với năm học nguồn.',
+      };
+    }
+
+    if (targetYear && config.setTargetYearAsCurrent) {
+      const activeId = targetYear.id;
+      nextSchoolYears = nextSchoolYears.map((y) => ({
+        ...y,
+        isCurrent: y.id === activeId,
+      }));
+    }
+
+    if (config.lockSourceYear && sourceYear && (!targetYear || sourceYear.id !== targetYear.id)) {
+      nextSchoolYears = nextSchoolYears.map((y) =>
+        y.id === sourceYear.id ? { ...y, status: 'locked' } : y
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const todayStr = new Date().toLocaleDateString('vi-VN');
+    let nextClasses = [...classes];
+    let createdClassesCount = 0;
+    let reusedClassesCount = 0;
+    let promotedStudentsCount = 0;
+    let graduatedStudentsCount = 0;
+    let skippedDuplicatesCount = 0;
+    let firstTargetClassId: string | undefined;
+
+    const existingTargetKeys = new Set<string>();
+    const classStudentCounts = new Map<string, number>();
+
+    if (targetYear) {
+      students
+        .filter((s) => s.schoolYearId === targetYear!.id)
+        .forEach((s) => {
+          existingTargetKeys.add(getStudentPromotionDuplicateKey(s));
+          classStudentCounts.set(s.classId, (classStudentCounts.get(s.classId) || 0) + 1);
+        });
+    }
+
+    const cloneOptions = {
+      keepProfiles: config.keepProfiles,
+      keepParents: config.keepParents,
+      keepTalents: config.keepTalents,
+      keepProgressNotes: config.keepProgressNotes,
+      keepGroupNumber: config.keepGroupNumber,
+    };
+
+    const newlyClonedStudents: Student[] = [];
+    const batchStamp = Date.now().toString().slice(-4);
+
+    // 1. Xử lý các lớp lên lớp (Khối 1 -> 2 ... Khối 8 -> 9)
+    if (targetYear) {
+      promotePlans.forEach((plan, planIdx) => {
+        const sourceClass = classes.find((c) => c.id === plan.sourceClassId);
+        const normalizedTargetName = plan.targetClassName.trim().toLowerCase();
+        const existingIdx = nextClasses.findIndex(
+          (c) =>
+            c.schoolYearId === targetYear!.id &&
+            c.className.trim().toLowerCase() === normalizedTargetName
+        );
+
+        let targetClass: ClassEntity;
+        if (existingIdx >= 0) {
+          reusedClassesCount += 1;
+          const existing = nextClasses[existingIdx];
+          if (plan.targetHomeroomTeacherId && !existing.homeroomTeacherId) {
+            targetClass = {
+              ...existing,
+              homeroomTeacherId: plan.targetHomeroomTeacherId,
+              homeroomTeacherName: plan.targetHomeroomTeacherName || existing.homeroomTeacherName,
+              updatedAt: nowIso,
+            };
+            nextClasses[existingIdx] = targetClass;
+          } else {
+            targetClass = existing;
+          }
+        } else {
+          createdClassesCount += 1;
+          targetClass = {
+            id: `class-${plan.targetClassName.trim().replace(/[^a-zA-Z0-9]/g, '-')}-${batchStamp}-${planIdx}`,
+            schoolId: school.id,
+            schoolYearId: targetYear!.id,
+            grade: plan.targetGrade.trim(),
+            className: plan.targetClassName.trim(),
+            homeroomTeacherId: plan.targetHomeroomTeacherId || '',
+            homeroomTeacherName: plan.targetHomeroomTeacherName || 'Chưa phân công',
+            roomNumber: plan.targetRoomNumber.trim() || sourceClass?.roomNumber || 'P.101',
+            studyShift: plan.studyShift || sourceClass?.studyShift || 'Buổi sáng',
+            studentCount: 0,
+            characteristics: `Lớp ${plan.targetClassName.trim()} được chuyển tiếp từ lớp ${plan.sourceClassName} (${sourceYear?.name || 'năm học trước'}).`,
+            advantages: sourceClass?.advantages || '',
+            difficulties: sourceClass?.difficulties || '',
+            goals: sourceClass?.goals || '',
+            notes: `Lên lớp toàn trường ngày ${todayStr}.`,
+            isDemo: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          nextClasses = [targetClass, ...nextClasses];
+        }
+
+        if (!firstTargetClassId) firstTargetClassId = targetClass.id;
+
+        const eligibleStudents = students
+          .filter((s) => s.classId === plan.sourceClassId && s.status !== 'locked')
+          .sort((a, b) => a.stt - b.stt);
+
+        eligibleStudents.forEach((st, stIdx) => {
+          const dupKey = getStudentPromotionDuplicateKey(st);
+          if (existingTargetKeys.has(dupKey)) {
+            skippedDuplicatesCount += 1;
+            return;
+          }
+          existingTargetKeys.add(dupKey);
+          const nextStt = (classStudentCounts.get(targetClass.id) || 0) + 1;
+          classStudentCounts.set(targetClass.id, nextStt);
+          const transitionNote = `Lên lớp từ ${plan.sourceClassName} (${sourceYear?.code || ''}) sang ${targetClass.className} ngày ${todayStr}`;
+
+          newlyClonedStudents.push(
+            buildClonedStudent(
+              st,
+              st.fullName,
+              st.gender,
+              st.studentCode,
+              targetClass.id,
+              targetYear!.id,
+              nextStt,
+              cloneOptions,
+              transitionNote,
+              `${batchStamp}-${planIdx}-${stIdx}`
+            )
+          );
+          promotedStudentsCount += 1;
+        });
+      });
+    }
+
+    // 2. Xử lý các lớp Khối 9 tốt nghiệp THCS
+    const graduateClassIds = new Set(graduatePlans.map((p) => p.sourceClassId));
+    const updatedStudents = students.map((st) => {
+      if (graduateClassIds.has(st.classId) && st.status !== 'locked') {
+        graduatedStudentsCount += 1;
+        const gradTag = `Đã tốt nghiệp THCS niên khóa ${sourceYear?.code || ''} (${todayStr})`;
+        return {
+          ...st,
+          status: 'locked' as const,
+          notes: st.notes?.includes('tốt nghiệp') ? st.notes : (st.notes ? `${st.notes} | ${gradTag}` : gradTag),
+          updatedAt: nowIso,
+        };
+      }
+      return st;
+    });
+
+    const finalStudents = [...updatedStudents, ...newlyClonedStudents];
+
+    // Sắp xếp lại lớp và tính chính xác sĩ số cho năm học đích
+    if (targetYear) {
+      nextClasses = nextClasses.map((cls) => {
+        if (cls.schoolYearId !== targetYear!.id) return cls;
+        const exactCount = finalStudents.filter((s) => s.classId === cls.id).length;
+        return { ...cls, studentCount: exactCount, updatedAt: nowIso };
+      });
+    }
+
+    setSchoolYears(nextSchoolYears);
+    setClasses(nextClasses);
+    setStudents(finalStudents);
+
+    if (config.setTargetYearAsCurrent && firstTargetClassId) {
+      setSelectedClassId(firstTargetClassId);
+      try {
+        localStorage.setItem(STORAGE_KEYS.SELECTED_CLASS, firstTargetClassId);
+      } catch (e) {}
+    }
+
+    const parts: string[] = [];
+    if (createdClassesCount > 0) parts.push(`tạo mới ${createdClassesCount} lớp`);
+    if (reusedClassesCount > 0) parts.push(`cập nhật ${reusedClassesCount} lớp đã có`);
+    if (promotedStudentsCount > 0) parts.push(`chuyển ${promotedStudentsCount} HS lên lớp`);
+    if (graduatedStudentsCount > 0) parts.push(`xác nhận tốt nghiệp ${graduatedStudentsCount} HS Khối 9`);
+    if (skippedDuplicatesCount > 0) parts.push(`bỏ qua ${skippedDuplicatesCount} HS trùng đã có ở năm học đích`);
+
+    const msg =
+      parts.length > 0
+        ? `Hoàn tất lên lớp toàn trường sang ${targetYear?.name || 'lưu trữ tốt nghiệp'}: ${parts.join(', ')}.`
+        : 'Không có thay đổi mới nào được áp dụng (có thể học sinh đã được chuyển sang năm học đích trước đó).';
+
+    addAuditLog(
+      'Lên lớp hàng loạt toàn trường',
+      msg,
+      'Lên lớp & Niên khóa',
+      targetYear?.id || config.sourceSchoolYearId,
+      'SUCCESS'
+    );
+
+    return {
+      success: true,
+      message: msg,
+      targetSchoolYearId: targetYear?.id,
+      targetClassId: firstTargetClassId,
+      createdClassesCount,
+      reusedClassesCount,
+      promotedStudentsCount,
+      graduatedStudentsCount,
+      skippedDuplicatesCount,
     };
   };
 
@@ -5152,10 +6349,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         syncStatus,
         lastSyncedTime,
+        cloudMeta,
+        firestoreStorageStats,
         forceSyncWithServer,
+        syncAllToFirestore,
         isAuthenticated,
         currentUser,
         login,
+        loginWithGoogle,
         logout,
         school,
         updateSchool,
@@ -5175,6 +6376,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteDemoData,
         restoreDemoData,
         classBookApprovals,
+        getClassDepartment,
+        canApproveClassBook,
         toggleApproveClassBook,
         assignHomeroomTeacher,
         batchAssignHomeroom,
@@ -5315,6 +6518,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         restoreBackup,
         exportFullJson,
         promoteClassToNewYear,
+        promoteSchoolToNewYear,
         aiDrafts,
         saveAiDraft,
         applyAiDraft,

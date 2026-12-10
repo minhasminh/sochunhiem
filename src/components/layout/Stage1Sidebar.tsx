@@ -20,6 +20,7 @@ import {
   GraduationCap,
   Layers,
   KeyRound,
+  ArrowUpRight,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { MainMenuItem } from '../../types';
@@ -66,6 +67,7 @@ export const Stage1Sidebar: React.FC = () => {
       roles: ['ADMIN'],
       items: [
         { id: 'class-info', label: 'Niên khóa & Lớp học', icon: School, isReady: true },
+        { id: 'promotion', label: 'Lên lớp năm học mới', icon: ArrowUpRight, isReady: true },
       ],
     },
     {

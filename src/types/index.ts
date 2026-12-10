@@ -171,6 +171,7 @@ export interface AuditLog {
 export type MainMenuItem =
   | 'dashboard'
   | 'class-info'
+  | 'promotion'
   | 'teachers'
   | 'accounts'
   | 'departments'
@@ -839,12 +840,17 @@ export interface SystemBackupPayload {
 }
 
 // 2. Chuyển lớp / Lên lớp sang năm học mới (Mục 8)
+export type StudentPromotionAction = 'promote' | 'retain' | 'graduate' | 'transfer_out';
+
 export interface PromotionStudentOption {
   studentId: string;
+  studentCode?: string;
   studentName: string;
   gender: 'Nam' | 'Nữ';
-  isPromoted: boolean; // Được lên lớp
+  isPromoted: boolean; // Được lên lớp (tương thích ngược)
+  action?: StudentPromotionAction; // Quyết định chi tiết từng học sinh
   newClassId?: string; // Lớp mới
+  targetClassName?: string; // Tên lớp đích riêng nếu cần
   notes?: string;
 }
 
@@ -852,15 +858,71 @@ export interface ClassPromotionConfig {
   sourceSchoolYearId: string;
   sourceClassId: string;
   targetSchoolYearId: string;
+  targetYearCode?: string;
+  targetYearName?: string;
+  targetStartDate?: string;
+  targetEndDate?: string;
   targetClassName: string;
   targetGrade: string;
   targetRoomNumber: string;
   studyShift: StudyShift;
+  targetHomeroomTeacherId?: string;
+  targetHomeroomTeacherName?: string;
+  retainTargetClassName?: string;
+  setTargetYearAsCurrent?: boolean;
+  lockSourceYear?: boolean;
   keepProfiles: boolean; // Giữ lý lịch cá nhân
   keepParents: boolean; // Giữ thông tin phụ huynh
   keepTalents: boolean; // Giữ hồ sơ năng khiếu
   keepProgressNotes: boolean; // Giữ nhật ký theo dõi
+  keepGroupNumber?: boolean; // Giữ phân tổ học sinh
   students: PromotionStudentOption[];
+}
+
+export interface BulkPromotionClassPlan {
+  sourceClassId: string;
+  sourceClassName: string;
+  sourceGrade: string;
+  studentCount: number;
+  enabled: boolean;
+  mode: 'promote' | 'graduate';
+  targetGrade: string;
+  targetClassName: string;
+  targetRoomNumber: string;
+  studyShift: StudyShift;
+  targetHomeroomTeacherId?: string;
+  targetHomeroomTeacherName?: string;
+}
+
+export interface BulkPromotionConfig {
+  sourceSchoolYearId: string;
+  targetSchoolYearId: string;
+  targetYearCode: string;
+  targetYearName: string;
+  targetStartDate: string;
+  targetEndDate: string;
+  setTargetYearAsCurrent: boolean;
+  lockSourceYear: boolean;
+  keepProfiles: boolean;
+  keepParents: boolean;
+  keepTalents: boolean;
+  keepProgressNotes: boolean;
+  keepGroupNumber: boolean;
+  plans: BulkPromotionClassPlan[];
+}
+
+export interface PromotionExecutionResult {
+  success: boolean;
+  message: string;
+  targetSchoolYearId?: string;
+  targetClassId?: string;
+  createdClassesCount?: number;
+  reusedClassesCount?: number;
+  promotedStudentsCount?: number;
+  retainedStudentsCount?: number;
+  graduatedStudentsCount?: number;
+  skippedDuplicatesCount?: number;
+  transferOutCount?: number;
 }
 
 // 3. Trợ lý AI GVCN - Bản nháp & Xu hướng (Mục 1)

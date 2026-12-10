@@ -28,7 +28,10 @@ import {
   Copy,
   Edit,
   X,
+  Cloud,
+  RefreshCw,
 } from 'lucide-react';
+import firebaseConfig from '../../../firebase-applet-config.json';
 import { useApp } from '../../context/AppContext';
 import { UserRole, User as UserType } from '../../types';
 import { ClassPromotionMasterView } from '../promotion/ClassPromotionMasterView';
@@ -62,6 +65,10 @@ export const Stage1SettingsView: React.FC = () => {
     createBackup,
     restoreBackup,
     exportFullJson,
+    cloudMeta,
+    firestoreStorageStats,
+    syncAllToFirestore,
+    forceSyncWithServer,
   } = useApp();
 
   const isGvcn = currentUser?.role === 'GVCN' || currentUser?.role === 'GIÁO VIÊN' || currentUser?.role === 'GVBM';
@@ -72,6 +79,18 @@ export const Stage1SettingsView: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [showClearDemoConfirm, setShowClearDemoConfirm] = useState(false);
   const [showRestoreDemoConfirm, setShowRestoreDemoConfirm] = useState(false);
+  const [isPushingCloud, setIsPushingCloud] = useState(false);
+
+  const handlePushAllToCloud = async () => {
+    setIsPushingCloud(true);
+    const res = await syncAllToFirestore();
+    setIsPushingCloud(false);
+    setStatusMsg({
+      text: res.message,
+      type: res.success ? 'success' : 'error',
+    });
+    setTimeout(() => setStatusMsg(null), 6000);
+  };
 
   // Email Edit State for Admin
   const [editingEmailUser, setEditingEmailUser] = useState<UserType | null>(null);
@@ -477,6 +496,92 @@ export const Stage1SettingsView: React.FC = () => {
       {/* Tab 2: Backup & Restore (Requirement 4) */}
       {activeTab === 'backup-restore' && (
         <div className="space-y-6">
+          {/* Cloud Firestore Storage Panel */}
+          <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Cloud className="w-5 h-5 text-sky-600" />
+                  Lưu trữ Đám mây Cloud Firestore (Phân vùng v2)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Dữ liệu toàn trường được chia thành 12 phân vùng nghiệp vụ và tự động phân mảnh hồ sơ học sinh (150 HS/tài liệu) trên Cloud Firestore, chống giới hạn dung lượng 1 MiB và đồng bộ thời gian thực đa thiết bị.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  disabled={isPushingCloud}
+                  onClick={handlePushAllToCloud}
+                  className="px-4 py-2 bg-sky-600 hover:bg-sky-700 disabled:bg-sky-400 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <Cloud className={`w-4 h-4 ${isPushingCloud ? 'animate-pulse' : ''}`} />
+                  {isPushingCloud ? 'Đang lưu lên Firestore...' : 'Lưu toàn bộ lên Cloud Firestore'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => forceSyncWithServer()}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Tải mới từ Cloud
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div className="text-slate-500">Cơ sở dữ liệu Firestore</div>
+                <div className="font-mono text-[11px] font-semibold text-slate-900 truncate mt-0.5" title={firebaseConfig.firestoreDatabaseId}>
+                  {firebaseConfig.firestoreDatabaseId}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div className="text-slate-500">Phiên bản đồng bộ</div>
+                <div className="text-base font-bold text-sky-700 tabular-nums mt-0.5">
+                  v{cloudMeta?.version || 1} <span className="text-xs font-normal text-slate-500">(Schema v{cloudMeta?.schemaVersion || 2})</span>
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div className="text-slate-500">Phân mảnh học sinh</div>
+                <div className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
+                  {cloudMeta?.studentChunkCount || 1} <span className="text-xs font-normal text-slate-500">chunk ({cloudMeta?.totalStudents ?? firestoreStorageStats.find((s) => s.key === 'students')?.itemCount ?? 0} HS)</span>
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div className="text-slate-500">Tổng dung lượng ước tính</div>
+                <div className="text-base font-bold text-emerald-700 tabular-nums mt-0.5">
+                  {Math.round(firestoreStorageStats.reduce((sum, s) => sum + s.estimatedKb, 0) * 10) / 10} KB
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <tr>
+                    <th className="py-2.5 px-3.5">Phân vùng dữ liệu</th>
+                    <th className="py-2.5 px-3">Đường dẫn Cloud Firestore</th>
+                    <th className="py-2.5 px-3 text-right">Số bản ghi</th>
+                    <th className="py-2.5 px-3 text-right">Dung lượng</th>
+                    <th className="py-2.5 px-3 text-right">Phiên bản</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {firestoreStorageStats.map((stat) => (
+                    <tr key={stat.key} className="hover:bg-slate-50/70">
+                      <td className="py-2 px-3.5 font-medium text-slate-900">{stat.label}</td>
+                      <td className="py-2 px-3 font-mono text-[11px] text-slate-600">{stat.documentPath}</td>
+                      <td className="py-2 px-3 text-right tabular-nums text-slate-800">{stat.itemCount}</td>
+                      <td className="py-2 px-3 text-right tabular-nums text-slate-600">{stat.estimatedKb} KB</td>
+                      <td className="py-2 px-3 text-right tabular-nums text-sky-700 font-medium">v{stat.version}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-xs space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
               <div>
@@ -675,8 +780,8 @@ export const Stage1SettingsView: React.FC = () => {
         </div>
       )}
 
-      {/* Tab 4: Class Promotion (Requirement 8) */}
-      {activeTab === 'class-promotion' && <ClassPromotionMasterView />}
+      {/* Tab 4: Class Promotion (Requirement 8 - Chỉ dành cho ADMIN) */}
+      {activeTab === 'class-promotion' && isAdmin && <ClassPromotionMasterView />}
 
       {/* Tab 5: Data Integrity (Requirement 10) */}
       {activeTab === 'data-integrity' && <DataIntegrityCheckerView />}

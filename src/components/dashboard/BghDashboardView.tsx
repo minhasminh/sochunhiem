@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Eye,
   School,
@@ -32,6 +32,8 @@ export const BghDashboardView: React.FC = () => {
     currentClass,
     selectClass,
     classBookApprovals,
+    getClassDepartment,
+    canApproveClassBook,
     students,
     currentUser,
     setActiveMenu,
@@ -46,6 +48,21 @@ export const BghDashboardView: React.FC = () => {
     () => classes.filter((c) => c.schoolYearId === currentSchoolYear.id),
     [classes, currentSchoolYear.id]
   );
+
+  const samplePerm = activeClasses[0] ? canApproveClassBook(activeClasses[0].id) : null;
+  const isVicePrincipal = Boolean(samplePerm?.isVicePrincipal);
+  const vicePrincipalDepartment = samplePerm?.userDepartment || currentUser?.department || '';
+
+  const [onlyMyDepartment, setOnlyMyDepartment] = useState<boolean>(false);
+
+  const displayedClasses = useMemo(() => {
+    if (isVicePrincipal && onlyMyDepartment && vicePrincipalDepartment) {
+      return activeClasses.filter(
+        (c) => getClassDepartment(c.id).toLowerCase() === vicePrincipalDepartment.toLowerCase()
+      );
+    }
+    return activeClasses;
+  }, [activeClasses, isVicePrincipal, onlyMyDepartment, vicePrincipalDepartment, getClassDepartment]);
 
   const totalSchoolStudents = useMemo(
     () => students.filter((s) => s.schoolYearId === currentSchoolYear.id),
@@ -93,7 +110,16 @@ export const BghDashboardView: React.FC = () => {
             Giám sát Công tác Chủ nhiệm & Ký duyệt Sổ Sách Toàn trường
           </h1>
           <p className="text-amber-200/90 text-xs sm:text-sm max-w-3xl leading-relaxed">
-            Kính chào <strong>{currentUser?.name} ({currentUser?.title})</strong>. Tài khoản đang hoạt động ở chế độ <strong>Giám sát & Ký duyệt (Chỉ xem)</strong>: Toàn quyền tra cứu đối soát báo cáo tất cả các lớp, kiểm tra tiến độ nộp sổ của giáo viên và phê chuẩn chốt khóa dữ liệu học kỳ. Dữ liệu lớp học được bảo vệ toàn vẹn.
+            Kính chào <strong>{currentUser?.name} ({currentUser?.title})</strong>.{' '}
+            {isVicePrincipal ? (
+              <>
+                Phạm vi phê duyệt sổ chủ nhiệm: <strong>{vicePrincipalDepartment || 'Chưa gán tổ chuyên môn'}</strong>. Bạn có thể xem báo cáo tất cả các lớp trong trường và trực tiếp ký duyệt sổ chủ nhiệm các lớp thuộc tổ chuyên môn phụ trách.
+              </>
+            ) : (
+              <>
+                Tài khoản đang hoạt động ở chế độ <strong>Giám sát &amp; Ký duyệt (Chỉ xem)</strong>: Toàn quyền tra cứu đối soát báo cáo tất cả các lớp, kiểm tra tiến độ nộp sổ của giáo viên và phê duyệt sổ chủ nhiệm toàn trường.
+              </>
+            )}
           </p>
 
           <div className="pt-2 flex flex-wrap gap-2.5">
@@ -191,7 +217,22 @@ export const BghDashboardView: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {isVicePrincipal && vicePrincipalDepartment && (
+              <button
+                type="button"
+                onClick={() => setOnlyMyDepartment((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                  onlyMyDepartment
+                    ? 'bg-sky-600 text-white border-sky-600'
+                    : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200'
+                }`}
+              >
+                {onlyMyDepartment
+                  ? `Đang lọc: ${vicePrincipalDepartment}`
+                  : `Chỉ xem lớp thuộc ${vicePrincipalDepartment}`}
+              </button>
+            )}
             <button
               onClick={() => setActiveMenu('reports')}
               className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -207,6 +248,7 @@ export const BghDashboardView: React.FC = () => {
               <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 uppercase text-[10px] tracking-wider">
                 <th className="py-2.5 px-3 rounded-l-xl">Lớp</th>
                 <th className="py-2.5 px-3">Khối</th>
+                <th className="py-2.5 px-3">Tổ chuyên môn</th>
                 <th className="py-2.5 px-3">Giáo viên chủ nhiệm</th>
                 <th className="py-2.5 px-3">Sĩ số</th>
                 <th className="py-2.5 px-3">Chuyên cần</th>
@@ -216,10 +258,12 @@ export const BghDashboardView: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {activeClasses.map((cls) => {
+              {displayedClasses.map((cls) => {
                 const isSelected = currentClass?.id === cls.id;
                 const clsStudents = students.filter((s) => s.classId === cls.id);
                 const hasFullData = cls.id === 'class-7-1';
+                const clsDept = getClassDepartment(cls.id);
+                const perm = canApproveClassBook(cls.id);
 
                 return (
                   <tr
@@ -232,10 +276,13 @@ export const BghDashboardView: React.FC = () => {
                       <span className="font-black text-amber-900 text-sm">Lớp {cls.className}</span>
                     </td>
                     <td className="py-3 px-3 font-semibold text-slate-700">Khối {cls.grade}</td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span className="font-medium text-slate-700">{clsDept || 'Chưa xác định'}</span>
+                    </td>
                     <td className="py-3 px-3 font-semibold text-slate-900">
                       {cls.homeroomTeacherName || 'Chưa phân công'}
                     </td>
-                    <td className="py-3 px-3 font-bold text-slate-800">{clsStudents.length} HS</td>
+                    <td className="py-3 px-3 font-bold text-slate-800 tabular-nums">{clsStudents.length} HS</td>
                     <td className="py-3 px-3">
                       <span className="font-bold text-emerald-700">
                         {hasFullData ? '98.5%' : 'Chưa có'}
@@ -257,14 +304,17 @@ export const BghDashboardView: React.FC = () => {
                         const clsApproval = classBookApprovals?.find((a) => a.classId === cls.id);
                         if (clsApproval?.isApproved) {
                           return (
-                            <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px] flex items-center gap-1 w-max">
+                            <span
+                              className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px] flex items-center gap-1 w-max"
+                              title={`${clsApproval.approvedBy} (${clsApproval.approvedRole})`}
+                            >
                               <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Đã duyệt ({clsApproval.approvedDate || 'BGH'})
                             </span>
                           );
                         }
                         return (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold text-[10px] border border-amber-200">
-                            Chờ Hiệu trưởng duyệt
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold text-[10px] border border-amber-200 whitespace-nowrap">
+                            {isVicePrincipal && !perm.allowed ? 'Tổ khác (Chỉ xem)' : 'Chờ ký duyệt'}
                           </span>
                         );
                       })()}
@@ -276,10 +326,14 @@ export const BghDashboardView: React.FC = () => {
                             selectClass(cls.id);
                             setActiveMenu('print-book');
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
-                          title={`Xem toàn bộ Sổ Chủ Nhiệm lớp ${cls.className}`}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors cursor-pointer flex items-center gap-1 shadow-xs whitespace-nowrap"
+                          title={
+                            perm.allowed
+                              ? `Mở & ký duyệt Sổ Chủ Nhiệm lớp ${cls.className}`
+                              : `Xem Sổ Chủ Nhiệm lớp ${cls.className} (Chỉ xem)`
+                          }
                         >
-                          <BookOpen className="w-3 h-3" /> Xem Sổ
+                          <BookOpen className="w-3 h-3" /> {perm.allowed ? 'Xem & Duyệt' : 'Xem Sổ'}
                         </button>
                         <button
                           onClick={() => {

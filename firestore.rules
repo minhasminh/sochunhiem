@@ -1,18 +1,122 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default deny for unmatched collections
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // System collections for real-time synchronization across devices and computers
-    match /system/{documentId} {
-      allow read, write: if true;
+    function isValidIsoTimestamp(ts) {
+      return ts is string && ts.size() >= 10 && ts.size() <= 64;
     }
 
-    match /school_database/{documentId} {
-      allow read, write: if true;
+    function isAllowedModuleId(moduleId) {
+      return moduleId is string && moduleId in [
+        'core',
+        'classes',
+        'staff',
+        'users',
+        'organization',
+        'plans',
+        'attendance',
+        'academic',
+        'conduct',
+        'activities',
+        'reports',
+        'audit'
+      ];
+    }
+
+    function isValidChunkId(chunkId) {
+      return chunkId is string
+        && chunkId.size() <= 16
+        && chunkId.matches('^chunk_[0-9]+$');
+    }
+
+    function isValidDatabaseMeta(data) {
+      return data.keys().hasAll([
+          'schemaVersion',
+          'version',
+          'updatedAt',
+          'studentChunkCount',
+          'moduleVersions'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion',
+          'version',
+          'updatedAt',
+          'updatedBy',
+          'studentChunkCount',
+          'totalStudents',
+          'totalClasses',
+          'moduleVersions'
+        ])
+        && data.schemaVersion is int && data.schemaVersion == 2
+        && data.version is int && data.version >= 1 && data.version <= 10000000
+        && isValidIsoTimestamp(data.updatedAt)
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+        && data.studentChunkCount is int && data.studentChunkCount >= 1 && data.studentChunkCount <= 500
+        && (!('totalStudents' in data) || (data.totalStudents is int && data.totalStudents >= 0 && data.totalStudents <= 100000))
+        && (!('totalClasses' in data) || (data.totalClasses is int && data.totalClasses >= 0 && data.totalClasses <= 2000))
+        && data.moduleVersions is map;
+    }
+
+    function isValidSchoolModule(data, moduleId) {
+      return data.keys().hasAll(['moduleKey', 'version', 'updatedAt', 'payload'])
+        && data.keys().hasOnly(['moduleKey', 'version', 'updatedAt', 'payload'])
+        && data.moduleKey is string
+        && data.moduleKey == moduleId
+        && data.version is int && data.version >= 1 && data.version <= 10000000
+        && isValidIsoTimestamp(data.updatedAt)
+        && data.payload is map;
+    }
+
+    function isValidStudentChunk(data) {
+      return data.keys().hasAll(['chunkIndex', 'version', 'count', 'updatedAt', 'items'])
+        && data.keys().hasOnly(['chunkIndex', 'version', 'count', 'updatedAt', 'items'])
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 500
+        && data.version is int && data.version >= 1 && data.version <= 10000000
+        && data.count is int && data.count >= 0 && data.count <= 150
+        && isValidIsoTimestamp(data.updatedAt)
+        && data.items is list
+        && data.items.size() <= 150
+        && data.items.size() == data.count;
+    }
+
+    // Startup connectivity check probe (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Real-time manifest document (single-doc get & validated updates only; no list/delete)
+    match /school_database/meta {
+      allow get: if true;
+      allow create, update: if isValidDatabaseMeta(request.resource.data);
+      allow list, delete: if false;
+    }
+
+    // Legacy v1 monolith document (read-only for automatic v1 -> v2 migration)
+    match /school_database/main {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // 12 Modular school data collections (strict moduleId allowlist + strict schema)
+    match /school_modules/{moduleId} {
+      allow get: if isAllowedModuleId(moduleId);
+      allow create, update: if isAllowedModuleId(moduleId)
+        && isValidSchoolModule(request.resource.data, moduleId);
+      allow list, delete: if false;
+    }
+
+    // Sharded student documents (max 150 students/doc, strict chunkId format)
+    match /school_student_chunks/{chunkId} {
+      allow get: if isValidChunkId(chunkId);
+      allow create, update: if isValidChunkId(chunkId)
+        && isValidStudentChunk(request.resource.data);
+      allow delete: if isValidChunkId(chunkId);
+      allow list: if false;
     }
   }
 }

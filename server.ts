@@ -8,8 +8,16 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import crypto from 'crypto';
 import { initializeApp as initFirebaseApp } from 'firebase/app';
-import { getFirestore as getFirebaseFirestore, doc, getDoc, setDoc } from 'firebase/firestore';
+import { getFirestore as getFirebaseFirestore, doc, getDoc } from 'firebase/firestore';
 import firebaseConfig from './firebase-applet-config.json';
+import {
+  SchoolDatabaseMeta,
+  TrackedSectionKey,
+  loadSchoolDatabaseFromFirestore,
+  loadChangedModulesFromFirestore,
+  saveSchoolDatabaseToFirestore,
+  computeSectionHashes,
+} from './src/services/firestoreStorage';
 import {
   initialAttendanceRecords,
   initialAuditLogs,
@@ -57,6 +65,12 @@ const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 app.use(express.json({ limit: '50mb' }));
+
+// Allow Google Sign-In popup window communication in modern Chrome/Edge browsers
+app.use((_req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
 
 // Shared Gemini GenAI client initialization
 const getGenAIClient = () => {
@@ -617,24 +631,35 @@ const tempPath = path.resolve(dataDir, 'app-database.json.tmp');
 
 const firebaseApp = initFirebaseApp(firebaseConfig);
 const firestoreDb = getFirebaseFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+let serverCloudMeta: SchoolDatabaseMeta | null = null;
+let serverModuleHashes: Partial<Record<TrackedSectionKey, string>> = {};
 
-async function persistToCloud(db: ServerDatabase) {
+async function persistToCloud(db: ServerDatabase, updatedBy = 'server') {
   try {
-    await setDoc(doc(firestoreDb, 'school_database', 'main'), db);
+    const saved = await saveSchoolDatabaseToFirestore(firestoreDb, db.data, {
+      baseVersion: Math.max(0, (db.version || 1) - 1),
+      updatedBy,
+      previousMeta: serverCloudMeta,
+      previousHashes: serverModuleHashes,
+    });
+    serverCloudMeta = saved.meta;
+    serverModuleHashes = saved.moduleHashes;
+    db.version = saved.version;
+    db.updatedAt = saved.updatedAt;
   } catch (err: any) {
-    console.warn('[Firestore] Cảnh báo lưu Firestore:', err?.message || err);
+    console.warn('[Firestore] Cảnh báo lưu Firestore (v2):', err?.message || err);
   }
 }
 
-function saveDatabase(db: ServerDatabase): boolean {
+function saveDatabase(db: ServerDatabase, updatedBy = 'server'): boolean {
   try {
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
     fs.writeFileSync(tempPath, JSON.stringify(db, null, 2), 'utf-8');
     fs.renameSync(tempPath, dbPath);
-    // Asynchronously push to Cloud Firestore
-    persistToCloud(db).catch(() => {});
+    // Asynchronously push dirty modules to Cloud Firestore
+    persistToCloud(db, updatedBy).catch(() => {});
     return true;
   } catch (err) {
     console.error('[DB] Lỗi lưu CSDL máy chủ:', err);
@@ -651,7 +676,7 @@ function loadDatabase(): ServerDatabase {
       const content = fs.readFileSync(dbPath, 'utf-8');
       const parsed = JSON.parse(content);
       if (parsed && parsed.data && Array.isArray(parsed.data.users) && parsed.data.users.length > 0) {
-        console.log(`[DB] Đã tải CSDL máy chủ thành công (v${parsed.version || 1}, cập nhật: ${parsed.updatedAt})`);
+        console.log(`[DB] Đã tải bộ nhớ đệm cục bộ (v${parsed.version || 1}, cập nhật: ${parsed.updatedAt})`);
         return parsed;
       }
     }
@@ -659,75 +684,89 @@ function loadDatabase(): ServerDatabase {
     console.error('[DB] Không thể đọc database.json, khôi phục từ dbSeed:', err);
   }
 
-  const initial = getInitialDatabase();
-  saveDatabase(initial);
-  return initial;
+  return getInitialDatabase();
 }
 
 const serverDb: ServerDatabase = loadDatabase();
 
-async function syncFromCloudOnStartup() {
+async function syncServerFromFirestoreIfNewer(): Promise<void> {
   try {
-    const snap = await getDoc(doc(firestoreDb, 'school_database', 'main'));
-    if (snap.exists()) {
-      const cloudDb = snap.data() as ServerDatabase;
-      if (cloudDb && cloudDb.data && Array.isArray(cloudDb.data.users) && cloudDb.data.users.length > 0) {
-        console.log(`[Firestore] Đã đồng bộ CSDL từ Cloud Firestore thành công (v${cloudDb.version || 1}, cập nhật: ${cloudDb.updatedAt})`);
-        serverDb.version = cloudDb.version || 1;
-        serverDb.updatedAt = cloudDb.updatedAt || new Date().toISOString();
-        serverDb.data = cloudDb.data;
-        try {
-          if (!fs.existsSync(dataDir)) {
-            fs.mkdirSync(dataDir, { recursive: true });
+    const metaSnap = await getDoc(doc(firestoreDb, 'school_database', 'meta'));
+    if (metaSnap.exists()) {
+      const remoteMeta = metaSnap.data() as SchoolDatabaseMeta;
+      if (remoteMeta && (remoteMeta.version || 0) > (serverDb.version || 0)) {
+        if (serverCloudMeta) {
+          const delta = await loadChangedModulesFromFirestore(
+            firestoreDb,
+            remoteMeta,
+            serverCloudMeta.moduleVersions || {}
+          );
+          serverDb.data = { ...serverDb.data, ...delta };
+        } else {
+          const loaded = await loadSchoolDatabaseFromFirestore(firestoreDb);
+          if (loaded?.data) {
+            serverDb.data = { ...serverDb.data, ...loaded.data };
           }
-          fs.writeFileSync(tempPath, JSON.stringify(serverDb, null, 2), 'utf-8');
-          fs.renameSync(tempPath, dbPath);
-        } catch (e) {}
-        return;
+        }
+        serverDb.version = remoteMeta.version;
+        serverDb.updatedAt = remoteMeta.updatedAt;
+        serverCloudMeta = remoteMeta;
+        serverModuleHashes = computeSectionHashes(serverDb.data);
       }
     }
-    console.log('[Firestore] Khởi tạo CSDL lên Cloud Firestore lần đầu...');
-    await persistToCloud(serverDb);
+  } catch {}
+}
+
+async function syncFromCloudOnStartup() {
+  try {
+    const loaded = await loadSchoolDatabaseFromFirestore(firestoreDb);
+    if (loaded && loaded.data && Array.isArray(loaded.data.users) && loaded.data.users.length > 0) {
+      console.log(
+        `[Firestore] Đã đồng bộ CSDL từ Cloud Firestore thành công (${loaded.source}, v${loaded.version}, ${loaded.meta.totalStudents} HS, ${loaded.meta.totalClasses} lớp)`
+      );
+      serverDb.version = loaded.version;
+      serverDb.updatedAt = loaded.updatedAt;
+      serverDb.data = { ...serverDb.data, ...loaded.data };
+      serverCloudMeta = loaded.meta;
+      serverModuleHashes = loaded.moduleHashes;
+      try {
+        if (!fs.existsSync(dataDir)) {
+          fs.mkdirSync(dataDir, { recursive: true });
+        }
+        fs.writeFileSync(tempPath, JSON.stringify(serverDb, null, 2), 'utf-8');
+        fs.renameSync(tempPath, dbPath);
+      } catch {}
+      return;
+    }
+    console.log('[Firestore] Khởi tạo CSDL phân vùng v2 lên Cloud Firestore lần đầu...');
+    const saved = await saveSchoolDatabaseToFirestore(firestoreDb, serverDb.data, {
+      baseVersion: Math.max(0, (serverDb.version || 1) - 1),
+      updatedBy: 'server-startup-seed',
+      forceAll: true,
+    });
+    serverCloudMeta = saved.meta;
+    serverModuleHashes = saved.moduleHashes;
+    serverDb.version = saved.version;
+    serverDb.updatedAt = saved.updatedAt;
   } catch (err: any) {
     console.warn('[Firestore] Cảnh báo đồng bộ Cloud Firestore khi khởi động:', err?.message || err);
   }
 }
 
-// 1. Kiểm tra phiên bản CSDL (Polled by clients to detect changes)
+// 1. Kiểm tra phiên bản CSDL (nhẹ, chỉ đọc manifest meta)
 app.get('/api/database/version', async (_req: Request, res: Response) => {
-  try {
-    const snap = await getDoc(doc(firestoreDb, 'school_database', 'main'));
-    if (snap.exists()) {
-      const cloudDb = snap.data() as ServerDatabase;
-      if (cloudDb && cloudDb.data && (cloudDb.version || 0) > (serverDb.version || 0)) {
-        serverDb.version = cloudDb.version;
-        serverDb.updatedAt = cloudDb.updatedAt;
-        serverDb.data = cloudDb.data;
-      }
-    }
-  } catch (e) {}
-
+  await syncServerFromFirestoreIfNewer();
   res.json({
     success: true,
     version: serverDb.version,
     updatedAt: serverDb.updatedAt,
+    meta: serverCloudMeta,
   });
 });
 
-// 2. Lấy toàn bộ dữ liệu CSDL máy chủ
+// 2. Lấy toàn bộ dữ liệu CSDL máy chủ (đồng bộ từ Cloud Firestore)
 app.get('/api/database', async (_req: Request, res: Response) => {
-  try {
-    const snap = await getDoc(doc(firestoreDb, 'school_database', 'main'));
-    if (snap.exists()) {
-      const cloudDb = snap.data() as ServerDatabase;
-      if (cloudDb && cloudDb.data && (cloudDb.version || 0) > (serverDb.version || 0)) {
-        serverDb.version = cloudDb.version;
-        serverDb.updatedAt = cloudDb.updatedAt;
-        serverDb.data = cloudDb.data;
-      }
-    }
-  } catch (e) {}
-
+  await syncServerFromFirestoreIfNewer();
   res.json({
     success: true,
     version: serverDb.version,
@@ -802,18 +841,19 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Vui lòng nhập tài khoản và mật khẩu.' });
     }
 
-    // Live sync from Firestore before checking credentials so password changes across computers apply immediately
+    // Live sync users & staff from Cloud Firestore before checking credentials
     try {
-      const snap = await getDoc(doc(firestoreDb, 'school_database', 'main'));
-      if (snap.exists()) {
-        const cloudDb = snap.data() as ServerDatabase;
-        if (cloudDb && cloudDb.data && (cloudDb.version || 0) >= (serverDb.version || 0)) {
-          serverDb.version = cloudDb.version;
-          serverDb.updatedAt = cloudDb.updatedAt;
-          serverDb.data = cloudDb.data;
-        }
+      const [usersSnap, staffSnap] = await Promise.all([
+        getDoc(doc(firestoreDb, 'school_modules', 'users')),
+        getDoc(doc(firestoreDb, 'school_modules', 'staff')),
+      ]);
+      if (usersSnap.exists() && Array.isArray(usersSnap.data()?.payload?.users)) {
+        serverDb.data.users = usersSnap.data().payload.users;
       }
-    } catch (e) {}
+      if (staffSnap.exists() && Array.isArray(staffSnap.data()?.payload?.teachers)) {
+        serverDb.data.teachers = staffSnap.data().payload.teachers;
+      }
+    } catch {}
 
     const cleanAcc = String(account).trim().toLowerCase();
     const cleanPass = String(password).trim();
@@ -872,6 +912,262 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Lỗi xác thực đăng nhập.' });
+  }
+});
+
+// Cache Google's official Firebase ID Token public x509 signing certificates
+let cachedGoogleCerts: Record<string, string> | null = null;
+let cachedGoogleCertsExpiresAt = 0;
+
+async function getGoogleFirebaseCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedGoogleCerts && now < cachedGoogleCertsExpiresAt) {
+    return cachedGoogleCerts;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Google signing certificates (${res.status})`);
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.max(60, parseInt(maxAgeMatch[1], 10)) : 3600;
+  cachedGoogleCerts = certs;
+  cachedGoogleCertsExpiresAt = now + ttlSec * 1000;
+  return certs;
+}
+
+async function verifyFirebaseGoogleIdToken(token: string): Promise<{
+  email: string;
+  emailVerified: boolean;
+  isGoogleProvider: boolean;
+  uid: string;
+}> {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('INVALID_FORMAT');
+  }
+
+  let header: any;
+  let payload: any;
+  try {
+    header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('INVALID_FORMAT');
+  }
+
+  const expectedIss = `https://securetoken.google.com/${firebaseConfig.projectId}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (
+    !header ||
+    header.alg !== 'RS256' ||
+    typeof header.kid !== 'string' ||
+    !payload ||
+    payload.aud !== firebaseConfig.projectId ||
+    payload.iss !== expectedIss ||
+    typeof payload.sub !== 'string' ||
+    payload.sub.length === 0
+  ) {
+    throw new Error('INVALID_CLAIMS');
+  }
+
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 60) {
+    throw new Error('TOKEN_EXPIRED');
+  }
+  if (typeof payload.iat === 'number' && payload.iat > nowSec + 300) {
+    throw new Error('TOKEN_NOT_YET_VALID');
+  }
+
+  // Primary: Local RS256 cryptographic signature verification against Google's official x509 certs
+  try {
+    let certs = await getGoogleFirebaseCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await getGoogleFirebaseCerts(true);
+      certPem = certs[header.kid];
+    }
+    if (!certPem) {
+      throw new Error('UNKNOWN_KID');
+    }
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const sigBuf = Buffer.from(parts[2], 'base64url');
+    const isValidSig = verifier.verify(certPem, sigBuf);
+    if (!isValidSig) {
+      throw new Error('INVALID_SIGNATURE');
+    }
+
+    const email = String(
+      payload.email || payload.firebase?.identities?.email?.[0] || ''
+    )
+      .trim()
+      .toLowerCase();
+    const isGoogleProvider =
+      payload.firebase?.sign_in_provider === 'google.com' ||
+      (Array.isArray(payload.firebase?.identities?.['google.com']) &&
+        payload.firebase.identities['google.com'].length > 0);
+    const emailVerified = payload.email_verified === true;
+
+    return {
+      email,
+      emailVerified,
+      isGoogleProvider,
+      uid: payload.sub,
+    };
+  } catch (certErr: any) {
+    // Reject immediately on cryptographic failures — never fall back on bad signatures
+    if (
+      certErr?.message === 'INVALID_SIGNATURE' ||
+      certErr?.message === 'UNKNOWN_KID'
+    ) {
+      throw certErr;
+    }
+
+    // Secondary fallback only if fetching Google's x509 cert endpoint had a transient network issue
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: token }),
+      }
+    );
+    if (!lookupRes.ok) {
+      throw new Error('LOOKUP_FAILED');
+    }
+    const lookupJson: any = await lookupRes.json();
+    const fbUser = Array.isArray(lookupJson?.users) ? lookupJson.users[0] : null;
+    if (!fbUser || fbUser.disabled) {
+      throw new Error('USER_DISABLED');
+    }
+    const googleInfo = Array.isArray(fbUser.providerUserInfo)
+      ? fbUser.providerUserInfo.find((p: any) => p.providerId === 'google.com')
+      : null;
+    const email = String(fbUser.email || googleInfo?.email || payload.email || '')
+      .trim()
+      .toLowerCase();
+    const isGoogleProvider = Boolean(googleInfo) || payload.firebase?.sign_in_provider === 'google.com';
+    const emailVerified = fbUser.emailVerified === true || payload.email_verified === true;
+
+    return {
+      email,
+      emailVerified,
+      isGoogleProvider,
+      uid: fbUser.localId || payload.sub,
+    };
+  }
+}
+
+// 5b. Đăng nhập bằng Gmail (Google Sign-In qua Firebase Auth — xác thực RS256 ID Token trên máy chủ)
+app.post('/api/auth/google-login', async (req: Request, res: Response) => {
+  try {
+    const { idToken } = req.body || {};
+    if (!idToken || typeof idToken !== 'string' || idToken.trim().length < 20) {
+      return res.status(400).json({ success: false, message: 'Thiếu mã xác thực Google (ID Token).' });
+    }
+
+    let verified: { email: string; emailVerified: boolean; isGoogleProvider: boolean; uid: string };
+    try {
+      verified = await verifyFirebaseGoogleIdToken(idToken.trim());
+    } catch (verifyErr: any) {
+      console.warn('[GoogleAuth] Token verification failed:', verifyErr?.message);
+      if (verifyErr?.message === 'TOKEN_EXPIRED') {
+        return res.status(401).json({
+          success: false,
+          message: 'Phiên đăng nhập Google đã hết hạn. Vui lòng bấm đăng nhập bằng Gmail lại.',
+        });
+      }
+      return res.status(401).json({
+        success: false,
+        message: 'Mã xác thực Google không hợp lệ hoặc không thể xác minh. Vui lòng thử lại.',
+      });
+    }
+
+    if (!verified.email) {
+      return res.status(401).json({
+        success: false,
+        message: 'Không lấy được địa chỉ Gmail từ tài khoản Google. Vui lòng thử lại.',
+      });
+    }
+
+    if (!verified.isGoogleProvider) {
+      console.warn('[GoogleAuth] Rejected non-Google provider login for:', verified.email);
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ chấp nhận đăng nhập bằng tài khoản Google/Gmail hợp lệ.',
+      });
+    }
+
+    const verifiedEmail = verified.email;
+
+    // Live sync users & staff from Cloud Firestore before matching against official directory
+    try {
+      const [usersSnap, staffSnap] = await Promise.all([
+        getDoc(doc(firestoreDb, 'school_modules', 'users')),
+        getDoc(doc(firestoreDb, 'school_modules', 'staff')),
+      ]);
+      if (usersSnap.exists() && Array.isArray(usersSnap.data()?.payload?.users)) {
+        serverDb.data.users = usersSnap.data().payload.users;
+      }
+      if (staffSnap.exists() && Array.isArray(staffSnap.data()?.payload?.teachers)) {
+        serverDb.data.teachers = staffSnap.data().payload.teachers;
+      }
+    } catch {}
+
+    const users = serverDb.data.users || [];
+    const teachers = serverDb.data.teachers || [];
+    let matchedUser = users.find((u: any) => {
+      const email = (u.email || '').toLowerCase().trim();
+      const uname = (u.username || '').toLowerCase().trim();
+      return email === verifiedEmail || uname === verifiedEmail;
+    });
+
+    // Also resolve via linked teacher profile email in case email was updated on teacher record
+    if (!matchedUser) {
+      const matchedTeacher = teachers.find(
+        (t: any) => t.email && t.email.toLowerCase().trim() === verifiedEmail
+      );
+      if (matchedTeacher) {
+        matchedUser = users.find((u: any) => u.teacherId === matchedTeacher.id);
+      }
+    }
+
+    if (!matchedUser) {
+      console.warn('[GoogleAuth] Unregistered email attempted login:', verifiedEmail);
+      return res.status(403).json({
+        success: false,
+        message: `Email "${verifiedEmail}" chưa được cấp quyền trong danh sách tài khoản chính thức của Trường TH&THCS Nguyễn Đình Anh. Vui lòng chọn đúng Gmail đã đăng ký hoặc liên hệ Quản trị viên.`,
+      });
+    }
+
+    if (matchedUser.status === 'locked' && matchedUser.role !== 'ADMIN') {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản này hiện đang bị tạm khóa. Vui lòng liên hệ Quản trị viên.',
+      });
+    }
+
+    matchedUser.lastLogin = new Date().toISOString();
+    serverDb.version = (serverDb.version || 1) + 1;
+    serverDb.updatedAt = new Date().toISOString();
+    saveDatabase(serverDb);
+
+    return res.json({
+      success: true,
+      user: {
+        ...matchedUser,
+      },
+      version: serverDb.version,
+    });
+  } catch (err: any) {
+    console.error('[GoogleAuth] Unexpected error:', err?.message || err);
+    res.status(500).json({ success: false, message: err.message || 'Lỗi xác thực đăng nhập bằng Gmail.' });
   }
 });
 

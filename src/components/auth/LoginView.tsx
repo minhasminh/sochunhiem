@@ -74,12 +74,12 @@ export const LoginView: React.FC = () => {
               className="w-20 h-20 object-contain mx-auto select-none"
             />
             <div className="space-y-1">
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight text-balance">
-                Sổ Chủ Nhiệm Điện Tử
-              </h1>
-              <p className="text-xs text-slate-500">
-                Trường TH&amp;THCS Nguyễn Đình Anh <span aria-hidden="true">·</span> Năm học 2026–2027
+              <p className="text-sm font-normal text-slate-600">
+                Trường TH&amp;THCS Nguyễn Đình Anh
               </p>
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight text-balance">
+                Sổ chủ nhiệm điện tử
+              </h1>
             </div>
           </div>
 
@@ -232,11 +232,6 @@ export const LoginView: React.FC = () => {
             </button>
           </form>
         </div>
-
-        {/* Quiet Footer */}
-        <p className="text-center text-xs text-slate-400">
-          Trường TH&amp;THCS Nguyễn Đình Anh
-        </p>
       </div>
     </div>
   );

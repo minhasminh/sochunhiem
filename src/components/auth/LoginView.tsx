@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  BookOpen,
   Lock,
   Mail,
   Eye,
@@ -68,10 +67,12 @@ export const LoginView: React.FC = () => {
         {/* Main Login Card */}
         <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-6 sm:p-8 space-y-6">
           {/* Clean Brand Header */}
-          <div className="text-center space-y-2.5">
-            <div className="w-11 h-11 rounded-xl bg-sky-700 text-white flex items-center justify-center mx-auto">
-              <BookOpen className="w-5 h-5" />
-            </div>
+          <div className="text-center space-y-3">
+            <img
+              src="/assets/aistudio/Logo_TH-THCS_NDA_83dbe655.png"
+              alt="Logo Trường TH&THCS Nguyễn Đình Anh"
+              className="w-20 h-20 object-contain mx-auto select-none"
+            />
             <div className="space-y-1">
               <h1 className="text-xl font-bold text-slate-900 tracking-tight text-balance">
                 Sổ Chủ Nhiệm Điện Tử
